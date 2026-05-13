@@ -4,7 +4,7 @@ Render-tree aware shimmer skeletons for Flutter. Wrap any widget tree in one lin
 
 [![Pub](https://img.shields.io/pub/v/mirror_skeleton.svg)](https://pub.dev/packages/mirror_skeleton)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
-[![Tests](https://img.shields.io/badge/Tests-30%2F30%20Passing-brightgreen)](https://github.com/sakarchaulagain/Mirror_Skeleton_Package/mirror_skeleton)
+[![Tests](https://img.shields.io/badge/Tests-30%2F30%20Passing-brightgreen)](https://github.com/sakarchaulagain/mirror_skeleton)
 [![Analysis](https://img.shields.io/badge/Analysis-0%20Issues-brightgreen)](https://pub.dev/packages/mirror_skeleton)
 [![Dart](https://img.shields.io/badge/Dart-3.11%2B-blue)](https://dart.dev)
 [![Flutter](https://img.shields.io/badge/Flutter-3.27%2B-blue)](https://flutter.dev)
@@ -28,9 +28,9 @@ That's it. No parallel placeholder tree to maintain, no per-widget shimmer confi
 
 | | | |
 |:---:|:---:|:---:|
-| <img src="https://raw.githubusercontent.com/sacarsacar/Mirror_Skeleton_Package/main/mirror_skeleton/demo/example1.gif" width="240" alt="Demo 1"> | <img src="https://raw.githubusercontent.com/sacarsacar/Mirror_Skeleton_Package/main/mirror_skeleton/demo/example2.gif" width="240" alt="Demo 2"> | <img src="https://raw.githubusercontent.com/sacarsacar/Mirror_Skeleton_Package/main/mirror_skeleton/demo/example3.gif" width="240" alt="Demo 3"> |
-| <img src="https://raw.githubusercontent.com/sacarsacar/Mirror_Skeleton_Package/main/mirror_skeleton/demo/example4.gif" width="240" alt="Demo 4"> | <img src="https://raw.githubusercontent.com/sacarsacar/Mirror_Skeleton_Package/main/mirror_skeleton/demo/example5.gif" width="240" alt="Demo 5"> | <img src="https://raw.githubusercontent.com/sacarsacar/Mirror_Skeleton_Package/main/mirror_skeleton/demo/example6.gif" width="240" alt="Demo 6"> |
-| <img src="https://raw.githubusercontent.com/sacarsacar/Mirror_Skeleton_Package/main/mirror_skeleton/demo/example7.gif" width="240" alt="Demo 7"> | <img src="https://raw.githubusercontent.com/sacarsacar/Mirror_Skeleton_Package/main/mirror_skeleton/demo/example8.gif" width="240" alt="Demo 8"> | |
+| <img src="https://raw.githubusercontent.com/sacarsacar/main/mirror_skeleton/demo/example1.gif" width="240" alt="Demo 1"> | <img src="https://raw.githubusercontent.com/sacarsacar//main/mirror_skeleton/demo/example2.gif" width="240" alt="Demo 2"> | <img src="https://raw.githubusercontent.com/sacarsacar/main/mirror_skeleton/demo/example3.gif" width="240" alt="Demo 3"> |
+| <img src="https://raw.githubusercontent.com/sacarsacar/main/mirror_skeleton/demo/example4.gif" width="240" alt="Demo 4"> | <img src="https://raw.githubusercontent.com/sacarsacar//main/mirror_skeleton/demo/example5.gif" width="240" alt="Demo 5"> | <img src="https://raw.githubusercontent.com/sacarsacar/main/mirror_skeleton/demo/example6.gif" width="240" alt="Demo 6"> |
+| <img src="https://raw.githubusercontent.com/sacarsacar/main/mirror_skeleton/demo/example7.gif" width="240" alt="Demo 7"> | <img src="https://raw.githubusercontent.com/sacarsacar/main/mirror_skeleton/demo/example8.gif" width="240" alt="Demo 8"> | |
 
 ---
 
