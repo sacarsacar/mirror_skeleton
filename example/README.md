@@ -51,7 +51,7 @@ No parallel placeholder tree. No per-widget shimmer config. The page below runs 
 
 ```bash
 # Clone the repository
-git clone https://github.com/sakarchaulagain/mirror_skeleton.git
+git clone https://github.com/sacarsacar/mirror_skeleton
 cd mirror_skeleton/example
 
 # Get dependencies
@@ -374,8 +374,8 @@ MirrorSkeleton(
 
 Have improvements for this example?
 
-1. [Report Issues](https://github.com/sakarchaulagain/mirror_skeleton/issues) — Found a bug?
-2. [Submit PRs](https://github.com/sakarchaulagain/mirror_skeleton/pulls) — Have enhancements?
+1. [Report Issues](https://github.com/sacarsacar/mirror_skeleton/issues) — Found a bug?
+2. [Submit PRs](https://github.com/sacarsacar/mirror_skeleton/pulls) — Have enhancements?
 
 ---
 

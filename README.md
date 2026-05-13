@@ -4,7 +4,7 @@ Render-tree aware shimmer skeletons for Flutter. Wrap any widget tree in one lin
 
 [![Pub](https://img.shields.io/pub/v/mirror_skeleton.svg)](https://pub.dev/packages/mirror_skeleton)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
-[![Tests](https://img.shields.io/badge/Tests-30%2F30%20Passing-brightgreen)](https://github.com/sakarchaulagain/mirror_skeleton)
+[![Tests](https://img.shields.io/badge/Tests-30%2F30%20Passing-brightgreen)](https://github.com/sacarsacar/mirror_skeleton)
 [![Analysis](https://img.shields.io/badge/Analysis-0%20Issues-brightgreen)](https://pub.dev/packages/mirror_skeleton)
 [![Dart](https://img.shields.io/badge/Dart-3.11%2B-blue)](https://dart.dev)
 [![Flutter](https://img.shields.io/badge/Flutter-3.27%2B-blue)](https://flutter.dev)
@@ -28,8 +28,8 @@ That's it. No parallel placeholder tree to maintain, no per-widget shimmer confi
 
 | | | |
 |:---:|:---:|:---:|
-| <img src="https://raw.githubusercontent.com/sacarsacar/main/mirror_skeleton/demo/example1.gif" width="240" alt="Demo 1"> | <img src="https://raw.githubusercontent.com/sacarsacar//main/mirror_skeleton/demo/example2.gif" width="240" alt="Demo 2"> | <img src="https://raw.githubusercontent.com/sacarsacar/main/mirror_skeleton/demo/example3.gif" width="240" alt="Demo 3"> |
-| <img src="https://raw.githubusercontent.com/sacarsacar/main/mirror_skeleton/demo/example4.gif" width="240" alt="Demo 4"> | <img src="https://raw.githubusercontent.com/sacarsacar//main/mirror_skeleton/demo/example5.gif" width="240" alt="Demo 5"> | <img src="https://raw.githubusercontent.com/sacarsacar/main/mirror_skeleton/demo/example6.gif" width="240" alt="Demo 6"> |
+| <img src="https://raw.githubusercontent.com/sacarsacar/main/mirror_skeleton/demo/example1.gif" width="240" alt="Demo 1"> | <img src="https://raw.githubusercontent.com/sacarsacar/main/mirror_skeleton/demo/example2.gif" width="240" alt="Demo 2"> | <img src="https://raw.githubusercontent.com/sacarsacar/main/mirror_skeleton/demo/example3.gif" width="240" alt="Demo 3"> |
+| <img src="https://raw.githubusercontent.com/sacarsacar/main/mirror_skeleton/demo/example4.gif" width="240" alt="Demo 4"> | <img src="https://raw.githubusercontent.com/sacarsacar/main/mirror_skeleton/demo/example5.gif" width="240" alt="Demo 5"> | <img src="https://raw.githubusercontent.com/sacarsacar/main/mirror_skeleton/demo/example6.gif" width="240" alt="Demo 6"> |
 | <img src="https://raw.githubusercontent.com/sacarsacar/main/mirror_skeleton/demo/example7.gif" width="240" alt="Demo 7"> | <img src="https://raw.githubusercontent.com/sacarsacar/main/mirror_skeleton/demo/example8.gif" width="240" alt="Demo 8"> | |
 
 ---
@@ -543,7 +543,7 @@ flutter run
 
 Contributions are welcome! Please:
 
-1. Report issues on [GitHub](https://github.com/sakarchaulagain/mirror_skeleton/issues)
+1. Report issues on [GitHub](https://github.com/sacarsacar/mirror_skeleton/issues)
 2. Submit pull requests with improvements
 3. Help improve documentation
 
@@ -559,7 +559,7 @@ MIT License — see [LICENSE](./LICENSE) for details.
 
 - [Example App](./example/) — Complete demo gallery with 14+ screens
 - [Changelog](./CHANGELOG.md) — Version history
-- [GitHub](https://github.com/sakarchaulagain/mirror_skeleton) — Source code
+- [GitHub](https://github.com/sacarsacar/mirror_skeleton) — Source code
 - [Pub.dev](https://pub.dev/packages/mirror_skeleton) — Package registry
 
 ---
@@ -568,6 +568,6 @@ MIT License — see [LICENSE](./LICENSE) for details.
 
 **Made with 🦴 for the Flutter community**
 
-⭐ [Star on GitHub](https://github.com/sakarchaulagain/mirror_skeleton) if `mirror_skeleton` saves you a Sunday afternoon!
+⭐ [Star on GitHub](https://github.com/sacarsacar/mirror_skeleton) if `mirror_skeleton` saves you a Sunday afternoon!
 
 </div>
