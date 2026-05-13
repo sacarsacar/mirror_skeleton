@@ -28,9 +28,9 @@ That's it. No parallel placeholder tree to maintain, no per-widget shimmer confi
 
 | | | |
 |:---:|:---:|:---:|
-| <img src="https://raw.githubusercontent.com/sacarsacar/main/mirror_skeleton/demo/example1.gif" width="240" alt="Demo 1"> | <img src="https://raw.githubusercontent.com/sacarsacar/main/mirror_skeleton/demo/example2.gif" width="240" alt="Demo 2"> | <img src="https://raw.githubusercontent.com/sacarsacar/main/mirror_skeleton/demo/example3.gif" width="240" alt="Demo 3"> |
-| <img src="https://raw.githubusercontent.com/sacarsacar/main/mirror_skeleton/demo/example4.gif" width="240" alt="Demo 4"> | <img src="https://raw.githubusercontent.com/sacarsacar/main/mirror_skeleton/demo/example5.gif" width="240" alt="Demo 5"> | <img src="https://raw.githubusercontent.com/sacarsacar/main/mirror_skeleton/demo/example6.gif" width="240" alt="Demo 6"> |
-| <img src="https://raw.githubusercontent.com/sacarsacar/main/mirror_skeleton/demo/example7.gif" width="240" alt="Demo 7"> | <img src="https://raw.githubusercontent.com/sacarsacar/main/mirror_skeleton/demo/example8.gif" width="240" alt="Demo 8"> | |
+| <img src="https://raw.githubusercontent.com/sacarsacar/main//demo/example1.gif" width="240" alt="Demo 1"> | <img src="https://raw.githubusercontent.com/sacarsacar/main//demo/example2.gif" width="240" alt="Demo 2"> | <img src="https://raw.githubusercontent.com/sacarsacar/main/mirror_skeleton/demo/example3.gif" width="240" alt="Demo 3"> |
+| <img src="https://raw.githubusercontent.com/sacarsacar/main//demo/example4.gif" width="240" alt="Demo 4"> | <img src="https://raw.githubusercontent.com/sacarsacar/main//demo/example5.gif" width="240" alt="Demo 5"> | <img src="https://raw.githubusercontent.com/sacarsacar/main//demo/example6.gif" width="240" alt="Demo 6"> |
+| <img src="https://raw.githubusercontent.com/sacarsacar/main//demo/example7.gif" width="240" alt="Demo 7"> | <img src="https://raw.githubusercontent.com/sacarsacar/main//demo/example8.gif" width="240" alt="Demo 8"> | |
 
 ---
 
