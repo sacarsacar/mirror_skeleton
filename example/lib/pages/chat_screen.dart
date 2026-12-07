@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:mirror_skeleton/mirror_skeleton.dart';
 
 class ChatScreen extends StatefulWidget {
@@ -87,10 +87,16 @@ class _ChatScreenState extends State<ChatScreen> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: const Text("Chat"), backgroundColor: Colors.green),
-      floatingActionButton: FloatingActionButton(
-        onPressed: _load,
-        child: const Icon(Icons.refresh),
+      appBar: AppBar(
+        title: const Text("Chat"),
+        backgroundColor: Colors.green,
+        actions: [
+          IconButton(
+            tooltip: 'Reload',
+            onPressed: _load,
+            icon: const Icon(Icons.refresh),
+          ),
+        ],
       ),
       body: MirrorSkeleton(
         isLoading: _loading,
@@ -110,7 +116,7 @@ class _ChatScreenState extends State<ChatScreen> {
             /// Input Field
             Container(
               padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-              color: Colors.white,
+              color: Theme.of(context).colorScheme.surfaceContainer,
               child: Row(
                 children: [
                   /// Text Field
@@ -120,7 +126,9 @@ class _ChatScreenState extends State<ChatScreen> {
                       decoration: InputDecoration(
                         hintText: "Type a message...",
                         filled: true,
-                        fillColor: Colors.grey.shade200,
+                        fillColor: Theme.of(
+                          context,
+                        ).colorScheme.surfaceContainerHighest,
                         contentPadding: const EdgeInsets.symmetric(
                           horizontal: 15,
                         ),

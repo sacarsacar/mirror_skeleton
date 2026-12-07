@@ -2,15 +2,15 @@
 
 A fully-featured, interactive demonstration of the `mirror_skeleton` package showing real-world screens (profile, feed, grid, chat, dashboard, …) flipping between their loading and loaded states with **zero layout shift** and zero hand-crafted skeletons.
 
-[![Dart](https://img.shields.io/badge/Dart-3.11%2B-blue)](https://dart.dev)
-[![Flutter](https://img.shields.io/badge/Flutter-3.27%2B-blue)](https://flutter.dev)
+[![Dart](https://img.shields.io/badge/Dart-3.12%2B-blue)](https://dart.dev)
+[![Flutter](https://img.shields.io/badge/Flutter-3.44%2B-blue)](https://flutter.dev)
 [![MIT License](https://img.shields.io/badge/License-MIT-yellow.svg)](../LICENSE)
 
 ---
 
 ## 📱 What's Inside
 
-This example app demonstrates **14 production-style screens**, each running through MirrorSkeleton with one line of code:
+This example app demonstrates **15 screens**, each running through MirrorSkeleton with one line of code:
 
 ```dart
 MirrorSkeleton(isLoading: _loading, child: YourPage());
@@ -23,11 +23,11 @@ No parallel placeholder tree. No per-widget shimmer config. The page below runs 
 | Screen | What it demonstrates |
 |--------|----------------------|
 | 👤 **Profile** | Avatar, multi-line bio, stat row |
-| 📰 **Feed** | `ListView` of article tiles with images |
+| 📰 **Feed** | `ListView` that scrolls and refreshes while loading |
 | 🛍️ **Product Grid** | `GridView` with cards, prices, ratings |
 | 📖 **Article** | Hero image, paragraphs, author row |
 | 💬 **Messages** | Chat list with avatars and unread badges |
-| 💬 **Conversations** | Single-thread chat screen |
+| 💬 **Conversation** | Chat bubbles with mixed corners, input bar |
 | 📊 **Dashboard** | Mixed layout with `SkeletonIgnore` brand banner |
 | 🎛️ **Controls Gallery** | Buttons, chips, switches, sliders, progress, text fields |
 | 🔐 **Login** | `TextField`s, password toggle, `Checkbox`, social buttons |
@@ -36,6 +36,7 @@ No parallel placeholder tree. No per-widget shimmer config. The page below runs 
 | 💳 **Wallet** | Gradient balance card, action chips, transaction list |
 | 📈 **Analytics** | Sparkline + bar + donut `CustomPaint` charts and stats |
 | 🎨 **Shimmer Styles** | Live playground for direction, style, color, intensity |
+| 🧰 **Toolkit** | `SliverMirrorSkeleton`, `SkeletonIgnore`, `SkeletonOmit`, `SkeletonUnite`, `SkeletonBox`, `MirrorSkeleton.fill` |
 
 ---
 
@@ -43,8 +44,7 @@ No parallel placeholder tree. No per-widget shimmer config. The page below runs 
 
 ### Prerequisites
 
-- Flutter SDK 3.27.0 or higher
-- Dart 3.11.3 or higher
+- Flutter 3.44 or newer (Dart 3.12)
 - A connected device, simulator, or emulator
 
 ### Installation & Run
@@ -98,12 +98,18 @@ The avatar becomes a circle bone. The bio's three wrapped lines become three sep
 
 **What you learn:** `ListView.builder` items skeletonize at their correct positions via `RenderBox.localToGlobal`. Image thumbnails become rounded-rect bones; titles and snippets become text bones.
 
+`allowScrolling` lets the list scroll and refresh while it loads. Taps stay blocked.
+
 ```dart
-MirrorSkeleton(
-  isLoading: _loading,
-  child: ListView.builder(
-    itemBuilder: (_, i) => ArticleTile(article: articles[i]),
-    itemCount: articles.length,
+RefreshIndicator(
+  onRefresh: _load,
+  child: MirrorSkeleton(
+    isLoading: _loading,
+    allowScrolling: true,
+    child: ListView.builder(
+      itemBuilder: (_, i) => ArticleTile(article: articles[i]),
+      itemCount: articles.length,
+    ),
   ),
 );
 ```
@@ -124,7 +130,7 @@ Pre-load `articles` with placeholder data so the layout matches the loaded state
 
 ---
 
-### 5. Messages / Conversations
+### 5. Messages / Conversation
 
 **What you learn:** Chat list pattern — `CircleAvatar`, two-line message preview, unread `Container(decoration: BoxDecoration(shape: BoxShape.circle, ...))` becomes a circle bone.
 
@@ -164,7 +170,7 @@ MirrorSkeleton(
 | `ElevatedButton` / `FilledButton` / `OutlinedButton` / `TextButton` | Button-shaped rounded rect |
 | `IconButton` / `FAB` | Circle bone |
 | `Chip` / `ActionChip` / `InputChip` | Pill-shaped bone |
-| `LinearProgressIndicator` / `CircularProgressIndicator` | **Skipped** — real spinner shows through |
+| `LinearProgressIndicator` / `CircularProgressIndicator` | **Skipped**: hidden while loading |
 
 ---
 
@@ -217,7 +223,15 @@ The loading state actually signals "chart" instead of a featureless rectangle.
 - `shimmerDuration` — sweep speed
 - `transitionDuration` — crossfade
 
-Use this screen to dial in the loading vibe that fits your app, then copy the parameters into your real `MirrorSkeleton` wrap.
+In a real app these go into one `MirrorSkeletonTheme`, as in `lib/main.dart`.
+
+Use this screen to dial in the loading vibe that fits your app, then copy the parameters into your theme.
+
+---
+
+### 14. Toolkit
+
+**What you learn:** How to change a part of the skeleton. The page is a `CustomScrollView` with a `SliverMirrorSkeleton`, so it scrolls while loading. It shows text on a cover, a line that stays visible, a background pattern that is left out, a map drawn as one bone, a `SkeletonBox` that stands in until there is data, and an image placeholder.
 
 ---
 
@@ -314,10 +328,10 @@ Verify the package works end-to-end:
 - [ ] Enable VoiceOver / TalkBack — only "Loading" is announced
 - [ ] When loading flips off — content crossfades in over 250ms (no pop)
 - [ ] Open **Dashboard** — brand banner stays painted while everything around it shimmers
-- [ ] Open **Music Player** — start playback then navigate away and back; shimmer pauses while off-screen (TickerMode)
+- [ ] Scroll **Feed** while it loads — bones move with the list, and pulling down refreshes
 
 ### ✓ Reduced motion
-- [ ] Enable Reduce Motion in OS accessibility settings — bones stop sweeping but stay visible
+- [ ] Enable Reduce Motion in OS accessibility settings — bones stand still and the content appears without a fade
 - [ ] Disable Reduce Motion — shimmer resumes
 
 ### ✓ Customization
@@ -356,15 +370,14 @@ Follow the same pattern as the example screens:
 - Use `SkeletonIgnore` for any brand element that should stay visible
 
 ### 3. Customize for Your Brand
-Use the Shimmer Styles playground to dial in the look, then copy the parameters into your real wrap:
+Use the Shimmer Styles playground to dial in the look, then set it once for the whole app:
 
 ```dart
-MirrorSkeleton(
-  isLoading: loading,
+MirrorSkeletonTheme(
   shimmerColor: Colors.indigo.shade100,
   style: MirrorSkeletonStyle.pulse,
   shimmerDirection: ShimmerDirection.topToBottom,
-  child: YourPage(),
+  child: MaterialApp(home: HomePage()),
 );
 ```
 

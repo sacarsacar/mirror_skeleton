@@ -1,5 +1,5 @@
 import 'package:example/pages/chat_screen.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import '../widgets/nav_card.dart';
 import 'analytics_page.dart';
 import 'article_page.dart';
@@ -13,6 +13,7 @@ import 'product_grid_page.dart';
 import 'profile_page.dart';
 import 'settings_page.dart';
 import 'shimmer_styles_page.dart';
+import 'toolkit_page.dart';
 import 'wallet_page.dart';
 
 class HomePage extends StatelessWidget {
@@ -52,8 +53,8 @@ class HomePage extends StatelessWidget {
         builder: (_) => const ChatPage(),
       ),
       _Demo(
-        title: 'conversations',
-        subtitle: 'Chat list with avatars and unread badges',
+        title: 'Conversation',
+        subtitle: 'Chat bubbles with mixed corners and an input bar',
         icon: Icons.chat_bubble_outline,
         builder: (_) => const ChatScreen(),
       ),
@@ -104,6 +105,12 @@ class HomePage extends StatelessWidget {
         subtitle: 'Live playground for direction, pulse, color, intensity',
         icon: Icons.palette_outlined,
         builder: (_) => const ShimmerStylesPage(),
+      ),
+      _Demo(
+        title: 'Toolkit',
+        subtitle: 'Sliver skeleton, Ignore, Omit, Unite, Box and fill',
+        icon: Icons.construction_outlined,
+        builder: (_) => const ToolkitPage(),
       ),
     ];
 

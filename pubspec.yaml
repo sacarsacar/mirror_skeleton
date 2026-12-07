@@ -3,7 +3,7 @@ description: >-
   Render-tree aware shimmer skeletons for Flutter. One-line wrap, zero layout
   shift, auto-detected widgets, theme-synced colors, and SkeletonIgnore for
   brand elements.
-version: 0.3.1
+version: 0.4.0
 homepage: https://github.com/sacarsacar/Flutter-Packages/tree/main/mirror_skeleton
 repository: https://github.com/sacarsacar/Flutter-Packages
 issue_tracker: https://github.com/sacarsacar/Flutter-Packages/issues
@@ -15,12 +15,14 @@ topics:
   - ui
 
 environment:
-  sdk: ^3.11.3
-  flutter: ">=3.27.0"
+  sdk: ^3.12.0
+  flutter: ">=3.44.0"
 
 dependencies:
+  cupertino_ui: ^1.0.0
   flutter:
     sdk: flutter
+  material_ui: ^1.0.0
 
 dev_dependencies:
   flutter_test:

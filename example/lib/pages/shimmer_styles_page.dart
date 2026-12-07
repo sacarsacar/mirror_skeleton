@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:mirror_skeleton/mirror_skeleton.dart';
 
 /// Live playground for the shimmer customization knobs:
@@ -65,24 +65,21 @@ class _ShimmerStylesPageState extends State<ShimmerStylesPage> {
               ButtonSegment(
                 value: MirrorSkeletonStyle.shimmer,
                 label: Text('Shimmer'),
-                icon: Icon(Icons.auto_awesome),
               ),
               ButtonSegment(
                 value: MirrorSkeletonStyle.pulse,
                 label: Text('Pulse'),
-                icon: Icon(Icons.bolt_outlined),
               ),
               ButtonSegment(
                 value: MirrorSkeletonStyle.fade,
                 label: Text('Fade'),
-                icon: Icon(Icons.opacity),
               ),
               ButtonSegment(
                 value: MirrorSkeletonStyle.wave,
                 label: Text('Wave'),
-                icon: Icon(Icons.waves),
               ),
             ],
+            showSelectedIcon: false,
             selected: {_style},
             onSelectionChanged: (s) => setState(() => _style = s.first),
           ),

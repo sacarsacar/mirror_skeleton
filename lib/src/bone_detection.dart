@@ -1,16 +1,17 @@
 part of 'render_mirror_skeleton.dart';
 
+/// A [SkeletonIgnore] subtree, with what its ancestors do to it.
 class _IgnoredRegion {
-  final RenderBox renderObject;
-  final Offset offset;
-  _IgnoredRegion(this.renderObject, this.offset);
+  _IgnoredRegion(this.box, this.transform, this.clip, this.opacity);
+  final RenderSkeletonIgnore box;
+  final Matrix4 transform;
+  final Rect? clip;
+  final double opacity;
 }
 
-/// Identities we look up by walking the *element* tree (not the render
-/// tree). Modern Flutter renders Switch / Checkbox / Radio all through the
-/// same `RenderCustomPaint`, so the only way to tell them apart at runtime
-/// is via the owning [Widget]. Detection consults this map first; if a
-/// node's identity is known the appropriate widget-shaped bone is emitted.
+/// Controls that need their own silhouette. They are told apart by widget,
+/// because several of them share one render object type, and class names
+/// don't survive `--obfuscate` or web minification.
 enum _WidgetKind {
   progress,
   icon,
@@ -19,1040 +20,725 @@ enum _WidgetKind {
   checkbox,
   slider,
   textField,
+  button,
 }
 
-/// Per-node flags computed in a single bottom-up walk and queried in O(1)
-/// during top-down detection. Replaces a recursive subtree query that ran
-/// from every leaf candidate (O(N²) on deep trees).
-class _DescFlags {
-  /// Some strict descendant would itself produce a bone if reached.
-  final bool hasContent;
+/// Flutter moved Material and Cupertino out of the SDK into `material_ui` and
+/// `cupertino_ui`. The classes there are different types, and one app can
+/// hold both, so both families are checked.
+_WidgetKind? _kindOf(Widget w) => switch (w) {
+  Icon() => _WidgetKind.icon,
+  m.ProgressIndicator() ||
+  mui.ProgressIndicator() ||
+  c.CupertinoActivityIndicator() ||
+  cui.CupertinoActivityIndicator() => _WidgetKind.progress,
+  m.Switch() ||
+  mui.Switch() ||
+  c.CupertinoSwitch() ||
+  cui.CupertinoSwitch() => _WidgetKind.switchControl,
+  m.Radio() ||
+  mui.Radio() ||
+  c.CupertinoRadio() ||
+  cui.CupertinoRadio() => _WidgetKind.radio,
+  m.Checkbox() ||
+  mui.Checkbox() ||
+  c.CupertinoCheckbox() ||
+  cui.CupertinoCheckbox() => _WidgetKind.checkbox,
+  m.Slider() ||
+  mui.Slider() ||
+  m.RangeSlider() ||
+  mui.RangeSlider() ||
+  c.CupertinoSlider() ||
+  cui.CupertinoSlider() => _WidgetKind.slider,
+  m.TextField() ||
+  mui.TextField() ||
+  m.TextFormField() ||
+  mui.TextFormField() ||
+  c.CupertinoTextField() ||
+  cui.CupertinoTextField() => _WidgetKind.textField,
+  // RawMaterialButton covers FloatingActionButton and MaterialButton.
+  m.ButtonStyleButton() ||
+  mui.ButtonStyleButton() ||
+  m.RawMaterialButton() ||
+  mui.RawMaterialButton() ||
+  m.RawChip() ||
+  mui.RawChip() => _WidgetKind.button,
+  _ => null,
+};
 
-  /// Some strict descendant is a form control (Switch / Radio / Checkbox /
-  /// Slider / Editable). Lets a wrapping `RenderPhysicalShape` know to
-  /// recurse instead of stamping a generic pill over the real control.
-  final bool hasFormControl;
-
-  const _DescFlags({required this.hasContent, required this.hasFormControl});
-}
-
-/// Ambient context passed down through bone detection so that container-like
-/// clippers ([ClipRRect], [ClipOval]) can imprint their shape onto the bones
-/// of their (otherwise shape-less) descendants — most importantly images,
-/// containers, and icons.
+/// What the ancestors of a node do to it. Rects are in the skeleton's
+/// coordinates.
 class _DetectContext {
-  final double? clipRadius;
-  final bool clipOval;
-  const _DetectContext({this.clipRadius, this.clipOval = false});
-  static const empty = _DetectContext();
-  _DetectContext withClipRadius(double r) =>
-      _DetectContext(clipRadius: r, clipOval: false);
-  _DetectContext asOval() => const _DetectContext(clipOval: true);
+  const _DetectContext({
+    this.clip,
+    this.shapeRect,
+    this.shapeRadius = BorderRadius.zero,
+    this.shapeIsOval = false,
+    this.opacity = 1,
+  });
+
+  /// Nothing is visible outside this.
+  final Rect? clip;
+
+  /// The nearest rounded clip (`ClipRRect`, `ClipOval`, a clipping `Card`).
+  final Rect? shapeRect;
+  final BorderRadius shapeRadius;
+  final bool shapeIsOval;
+
+  final double opacity;
+
+  bool get hidesEverything => clip != null && clip!.isEmpty;
 }
 
-/// Backdrop bones (cards, panels, gradient containers wrapping content)
-/// render at this fraction of the bone color's alpha. Low enough that
-/// inner content bones at full alpha still pop visually, high enough
-/// that the card silhouette is clearly visible.
+/// How a filled surface is shaped. A null [radius] means the surface has no
+/// corners of its own and takes them from the clip around it.
+typedef _Surface = ({bool circle, BorderRadius? radius});
+
+/// Surfaces with content on them are drawn at this strength, so the content
+/// stands out while the surface stays visible.
 const double _backdropOpacity = 0.4;
 
-bool _isColoredBox(RenderObject ro) {
-  return ro.runtimeType.toString() == '_RenderColoredBox';
+/// Visits the children [ro] would really paint: not the ones under an
+/// `Offstage`, a zero `Opacity`, or a list's keep-alive bucket.
+void _visitPainted(RenderObject ro, RenderObjectVisitor visitor) {
+  ro.visitChildren((child) {
+    if (child is RenderBox && !child.hasSize) return;
+    if (ro.paintsChild(child)) visitor(child);
+  });
 }
 
-/// Form-control / TextField render objects use private `_RenderXxx`
-/// types. Match by name pattern so we cover all subclasses and keep
-/// working across Flutter versions.
-///
-/// Note: progress indicators are NOT in this list — see
-/// `_isProgressOrLoader`.
-bool _matchesCustomLeafName(RenderObject ro) {
-  final name = ro.runtimeType.toString();
-  return name.contains('Toggleable') ||
-      name.contains('Switch') ||
-      name.contains('Checkbox') ||
-      name.contains('Radio') ||
-      name.contains('Slider') ||
-      name.contains('Editable');
-}
+extension _BoneDetection on RenderSkeletonMixin {
+  void _detectAll() {
+    _clearBones();
+    final fill = _config.fill;
+    final self = this;
+    if (fill != null && self is RenderBox) {
+      _addShape(self as RenderBox, const _DetectContext(), fill);
+      return;
+    }
+    _identifyWidgets();
+    _visitPainted(this, (child) => _detect(child, const _DetectContext()));
+    _dimBackgrounds();
+    _kinds.clear();
+    _colors.clear();
+    _hidden.clear();
+    _scrollChrome.clear();
+  }
 
-bool _isPureTranslation(Matrix4 m) {
-  // Upper-left 3x3 must be the identity for the matrix to be a pure
-  // translation. Allow tiny floating-point error.
-  const eps = 1e-6;
-  return (m.entry(0, 0) - 1).abs() < eps &&
-      (m.entry(1, 1) - 1).abs() < eps &&
-      (m.entry(2, 2) - 1).abs() < eps &&
-      m.entry(0, 1).abs() < eps &&
-      m.entry(0, 2).abs() < eps &&
-      m.entry(1, 0).abs() < eps &&
-      m.entry(1, 2).abs() < eps &&
-      m.entry(2, 0).abs() < eps &&
-      m.entry(2, 1).abs() < eps;
-}
+  // ---- what the widgets know and the render objects don't ----
 
-extension _BoneDetection on RenderMirrorSkeleton {
-  /// Walk descendant elements once and record, for each owning widget's
-  /// outermost render object, which control kind it is. Detection consults
-  /// this map first so it can dispatch on real widget identity rather than
-  /// the (often ambiguous) render-object type name.
-  void _populateKindMap() {
-    _kindMap.clear();
-    final root = _ownerElement;
-    if (root == null) return;
+  void _identifyWidgets() {
     void visit(Element e) {
       final w = e.widget;
-      _WidgetKind? kind;
-      if (w is CircularProgressIndicator ||
-          w is LinearProgressIndicator ||
-          w is RefreshProgressIndicator) {
-        kind = _WidgetKind.progress;
-      } else if (w is Icon) {
-        kind = _WidgetKind.icon;
-      } else if (w is Switch) {
-        kind = _WidgetKind.switchControl;
-      } else if (w is Radio) {
-        kind = _WidgetKind.radio;
-      } else if (w is Checkbox) {
-        kind = _WidgetKind.checkbox;
-      } else if (w is Slider) {
-        kind = _WidgetKind.slider;
-      } else if (w is TextField || w is TextFormField) {
-        kind = _WidgetKind.textField;
-      }
-      if (kind != null) {
+      if (w is ColoredBox) {
+        _colors[e.renderObject!] = w.color;
+      } else if ((w is Visibility && !w.visible && w.maintainState) ||
+          (w is SliverVisibility && !w.visible && w.maintainState)) {
         final ro = e.renderObject;
-        // Multiple wrapper elements (StatelessWidget/StatefulWidget chain)
-        // resolve to the same render object — keep the outermost (first)
-        // identity so a Switch wrapped in a Tooltip stays a "Switch", not
-        // whatever its inner wrapper happened to be.
-        if (ro != null) _kindMap.putIfAbsent(ro, () => kind!);
+        if (ro != null) _hidden.add(ro);
+        return;
+      } else if (e is StatefulElement && e.state is ScrollableState) {
+        _addScrollable(e, e.state as ScrollableState);
+      } else {
+        final kind = _kindOf(w);
+        final ro = kind == null ? null : e.renderObject;
+        if (ro != null) {
+          _kinds.putIfAbsent(ro, () => kind!);
+          if (kind != _WidgetKind.button) return;
+        }
       }
       e.visitChildren(visit);
     }
 
-    root.visitChildren(visit);
+    ownerElement?.visitChildren(visit);
   }
 
-  /// Position of [renderObject] in this render object's local coordinates.
-  /// Uses [RenderBox.localToGlobal] with `this` as ancestor so that all
-  /// parent-data flavours (box, sliver, stack, etc.) are handled uniformly.
-  Offset _positionOf(RenderObject renderObject) {
-    if (renderObject is! RenderBox) return Offset.zero;
-    try {
-      return renderObject.localToGlobal(Offset.zero, ancestor: this);
-    } catch (_) {
-      return Offset.zero;
+  /// Bones have to follow the scroll position, and [SkeletonConfig]'s
+  /// `allowScrolling` needs the render objects that listen for drags.
+  void _addScrollable(Element scrollable, ScrollableState state) {
+    _scrollPositions.add(state.position..addListener(_invalidate));
+    void visit(Element e) {
+      final w = e.widget;
+      if (w is IgnorePointer) return; // The content starts here.
+      if (w is Listener) _scrollListeners.add(e.renderObject! as RenderBox);
+      if (w is CustomPaint) _scrollChrome.add(e.renderObject!);
+      e.visitChildren(visit);
+    }
+
+    scrollable.visitChildren(visit);
+  }
+
+  // ---- the walk ----
+
+  void _detect(RenderObject ro, _DetectContext ctx) {
+    if (ctx.hidesEverything || _hidden.contains(ro)) return;
+
+    switch (ro) {
+      case RenderSkeletonOmit():
+        return;
+      case RenderSkeletonIgnore():
+        final transform = _transformOf(ro);
+        if (!ro.size.isEmpty && transform != null) {
+          _ignored.add(_IgnoredRegion(ro, transform, ctx.clip, ctx.opacity));
+        }
+        return;
+      case RenderSkeletonUnite(:final shape):
+        _addShape(ro, ctx, shape);
+        return;
+      case RenderMirrorSkeleton(config: SkeletonConfig(:final fill?)):
+        _addShape(ro, ctx, fill);
+        return;
+      case RenderParagraph():
+        _addText(ro, ctx);
+        return;
+      case RenderImage():
+        _addBone(ro, ctx, softness: 8);
+        return;
+      case RenderEditable():
+        _addBone(ro, ctx, radius: BorderRadius.circular(4));
+        return;
+    }
+
+    if (ro is RenderBox && _addControl(ro, ctx)) return;
+
+    final surface = ro is RenderBox ? _surfaceOf(ro) : null;
+    if (surface != null && surface.circle) {
+      // Avatars and round buttons read best as one disc.
+      _addBone(ro as RenderBox, ctx, circle: true);
+      return;
+    }
+
+    final bonesBefore = _bones.length;
+    final ignoredBefore = _ignored.length;
+    if (surface != null) {
+      _addBone(
+        ro as RenderBox,
+        ctx,
+        radius: surface.radius,
+        opacityScale: _backdropOpacity,
+      );
+    }
+    final bonesWithSurface = _bones.length;
+
+    _visitPainted(
+      ro,
+      (child) => _detect(child, _contextFor(ro, child, ctx, surface)),
+    );
+
+    final hasContent =
+        _bones.length > bonesWithSurface || _ignored.length > ignoredBefore;
+    if (hasContent) return;
+    if (surface != null) {
+      // Nothing is drawn on the surface, so it is the content.
+      if (bonesWithSurface > bonesBefore) {
+        _bones[bonesBefore] = _bones[bonesBefore].withOpacityScale(1);
+      }
+    } else if (ro is RenderCustomPaint && _drawsContent(ro)) {
+      _addChart(ro, ctx);
+    } else if (ro is RenderDecoratedBox) {
+      _addBorder(ro, ctx);
     }
   }
 
-  /// Cumulative transform from [renderObject] up to this skeleton's
-  /// coordinate space, but only when the transform contains rotation,
-  /// scale, or skew. Pure translations return null because [_positionOf]
-  /// already captures them and a null transform lets the fast paint path
-  /// run without `canvas.save()`/`transform()`.
-  Matrix4? _transformOf(RenderObject renderObject) {
-    if (renderObject is! RenderBox) return null;
+  _DetectContext _contextFor(
+    RenderObject ro,
+    RenderObject child,
+    _DetectContext ctx,
+    _Surface? surface,
+  ) {
+    final opacity = switch (ro) {
+      RenderOpacity(:final opacity) => opacity,
+      RenderSliverOpacity(:final opacity) => opacity,
+      RenderAnimatedOpacityMixin(:final opacity) => opacity.value,
+      _ => 1.0,
+    };
+    var localClip = ro.describeApproximatePaintClip(child);
+    if (localClip != null && ro is RenderClipRect) {
+      // The approximation leaves out custom clippers.
+      localClip = ro.clipper?.getClip(ro.size) ?? localClip;
+    }
+    final transform = localClip == null ? null : _transformOf(ro);
+    if (transform == null && opacity == 1) return ctx;
+
+    Rect? clip = ctx.clip;
+    Rect? shapeRect = ctx.shapeRect;
+    var shapeRadius = ctx.shapeRadius;
+    var shapeIsOval = ctx.shapeIsOval;
+    if (localClip != null && transform != null) {
+      final rect = MatrixUtils.transformRect(transform, localClip);
+      clip = clip == null ? rect : clip.intersect(rect);
+      final rounded = switch (ro) {
+        RenderClipRRect(:final borderRadius) => (
+          circle: false,
+          radius: borderRadius.resolve(_config.textDirection),
+        ),
+        RenderClipOval() => (circle: true, radius: null),
+        RenderPhysicalModel() || RenderPhysicalShape() => surface,
+        _ => null,
+      };
+      if (rounded != null) {
+        shapeRect = rect;
+        shapeRadius = rounded.radius ?? BorderRadius.zero;
+        shapeIsOval = rounded.circle;
+      }
+    }
+    return _DetectContext(
+      clip: clip,
+      shapeRect: shapeRect,
+      shapeRadius: shapeRadius,
+      shapeIsOval: shapeIsOval,
+      opacity: ctx.opacity * opacity,
+    );
+  }
+
+  /// `Material` always draws its border through a [CustomPaint], and scroll
+  /// views use one for scrollbars and overscroll. Neither is content.
+  bool _drawsContent(RenderCustomPaint ro) {
+    if (ro.painter == null && ro.foregroundPainter == null) return false;
+    if (_scrollChrome.contains(ro)) return false;
+    final parent = ro.parent;
+    return parent is! RenderPhysicalShape &&
+        !(parent is RenderClipPath && parent.clipper is ShapeBorderClipper);
+  }
+
+  /// Null when a render object on the way can't say where its child is, which
+  /// happens with cells a table keeps alive. A placeholder shouldn't crash
+  /// the page over that.
+  Matrix4? _transformOf(RenderObject ro) {
     try {
-      final m = renderObject.getTransformTo(this);
-      if (_isPureTranslation(m)) return null;
-      return m;
+      return ro.getTransformTo(this);
     } catch (_) {
       return null;
     }
   }
 
-  // ---- O(N) descendant precomputation ----
+  // ---- surfaces ----
 
-  /// True when [ro] (considered alone) would emit a bone if encountered
-  /// during the top-down detection walk. Used by [_populateContentCache] to
-  /// build the strict-descendants cache in a single bottom-up pass.
-  bool _isContentful(RenderObject ro) {
-    final kind = _kindMap[ro];
-    if (kind == _WidgetKind.progress) return false;
-    if (kind != null) return true; // form controls / icons emit bones
-    if (ro is RenderSkeletonIgnore) return false;
-    if (_isProgressOrLoader(ro)) return false;
-    if (ro is RenderParagraph) return ro.text.toPlainText().isNotEmpty;
-    if (ro is RenderImage) return true;
-    if (ro is RenderDecoratedBox) {
-      final d = ro.decoration;
-      if (d is BoxDecoration) {
-        final c = d.color;
-        final hasVisibleColor = c != null && c.a > 0;
-        return hasVisibleColor || d.gradient != null || d.image != null;
-      }
-      return false;
-    }
-    if (_isColoredBox(ro)) return true;
-    if (ro is RenderPhysicalShape || ro is RenderPhysicalModel) return true;
-    if (_matchesCustomLeafName(ro)) return true;
-    if (ro is RenderCustomPaint) return true;
-    return false;
-  }
-
-  /// True when [ro]'s subtree contains a form control. Drives the
-  /// [_isPhysicalShapeLeaf] decision so a wrapping Material/InkWell yields
-  /// to the Switch / Radio / Checkbox / Slider underneath instead of
-  /// stamping a featureless pill on top.
-  bool _isFormControlNode(RenderObject ro) {
-    final kind = _kindMap[ro];
-    if (kind == _WidgetKind.switchControl ||
-        kind == _WidgetKind.radio ||
-        kind == _WidgetKind.checkbox ||
-        kind == _WidgetKind.slider ||
-        kind == _WidgetKind.textField) {
-      return true;
-    }
-    return _matchesCustomLeafName(ro);
-  }
-
-  /// Bottom-up traversal that records, for every node, the flags listed in
-  /// [_DescFlags]. The detection pass then queries them in O(1) instead of
-  /// re-walking the subtree from every candidate leaf — the original
-  /// implementation was quadratic on deep trees (e.g. long ListViews) and
-  /// showed up as visible jank when `isLoading` first flipped on.
-  _DescFlags _populateContentCache(RenderObject ro) {
-    if (ro is RenderSkeletonIgnore || _isProgressOrLoader(ro)) {
-      const flags = _DescFlags(hasContent: false, hasFormControl: false);
-      _descCache[ro] = flags;
-      return flags;
-    }
-    var anyContent = false;
-    var anyFormControl = false;
-    ro.visitChildren((child) {
-      final childFlags = _populateContentCache(child);
-      if (_isContentful(child) || childFlags.hasContent) anyContent = true;
-      if (_isFormControlNode(child) || childFlags.hasFormControl) {
-        anyFormControl = true;
-      }
-    });
-    final flags = _DescFlags(
-      hasContent: anyContent,
-      hasFormControl: anyFormControl,
-    );
-    _descCache[ro] = flags;
-    return flags;
-  }
-
-  bool _hasBoneDescendant(RenderObject root) {
-    return _descCache[root]?.hasContent ?? false;
-  }
-
-  bool _hasFormControlDescendant(RenderObject root) {
-    return _descCache[root]?.hasFormControl ?? false;
-  }
-
-  /// True for `CircularProgressIndicator`, `LinearProgressIndicator`,
-  /// `RefreshProgressIndicator` (matched via the element-tree kind map),
-  /// and any third-party widget whose render-object class name contains
-  /// `Progress`, `Loader`, or `Spinner`. Returning true here causes the
-  /// subtree to be skipped entirely during detection — no bone, no
-  /// recursion, no overlay — so a real spinner can keep ticking instead
-  /// of being replaced with a meaningless pill.
-  bool _isProgressOrLoader(RenderObject ro) {
-    if (_kindMap[ro] == _WidgetKind.progress) return true;
-    final name = ro.runtimeType.toString();
-    return name.contains('Progress') ||
-        name.contains('Loader') ||
-        name.contains('Spinner');
-  }
-
-  bool _isPhysicalShapeLeaf(RenderBox r) {
-    if (r.size.isEmpty) return false;
-    // A wrapping Material/InkWell around a form control would otherwise
-    // capture the leaf and stamp a generic pill on top. Defer to the form
-    // control so it can draw its real silhouette (Switch's track + thumb,
-    // Radio's ring, etc.).
-    if (_hasFormControlDescendant(r)) return false;
-    // Buttons / chips / FABs are short. Treat as leaf so the pill becomes a
-    // single bone instead of just the label text.
-    if (r.size.height <= 64) return true;
-    return !_hasBoneDescendant(r);
-  }
-
-  // ---- detection walk ----
-
-  void _detectBones(
-    RenderObject renderObject, [
-    _DetectContext ctx = _DetectContext.empty,
-  ]) {
-    if (renderObject is RenderSkeletonIgnore) {
-      if (renderObject.size != Size.zero) {
-        _ignoredRegions.add(
-          _IgnoredRegion(renderObject, _positionOf(renderObject)),
+  /// The shape of the fill [ro] paints, or null when it paints none.
+  _Surface? _surfaceOf(RenderBox ro) {
+    switch (ro) {
+      case RenderDecoratedBox(decoration: final BoxDecoration d):
+        if (!_isVisible(d.color) && d.gradient == null && d.image == null) {
+          return null;
+        }
+        return (
+          circle: d.shape == BoxShape.circle,
+          radius: d.borderRadius?.resolve(_config.textDirection),
         );
-      }
-      return;
-    }
-
-    // Spinners, progress indicators, and third-party loaders are a
-    // different kind of loading affordance. Skeletonising them would just
-    // stack a pill on top of a pill. Skip the subtree entirely so they
-    // simply don't appear during the loading phase.
-    if (_isProgressOrLoader(renderObject)) return;
-
-    // Widget identity (from the element walk) wins over render-object
-    // type. Modern Flutter renders Switch, Checkbox, Radio, and
-    // CircularProgressIndicator all through the same `RenderCustomPaint`
-    // so this is the only reliable way to give each its real silhouette.
-    final kind = _kindMap[renderObject];
-    if (kind != null && renderObject is RenderBox) {
-      switch (kind) {
-        case _WidgetKind.progress:
-          return;
-        case _WidgetKind.icon:
-          _addIconBoneFromBox(renderObject, ctx);
-          return;
-        case _WidgetKind.switchControl:
-          _addSwitchBones(renderObject);
-          return;
-        case _WidgetKind.radio:
-          _addRadioBone(renderObject);
-          return;
-        case _WidgetKind.checkbox:
-          _addCheckboxBone(renderObject);
-          return;
-        case _WidgetKind.slider:
-          _addSliderBones(renderObject);
-          return;
-        case _WidgetKind.textField:
-          _addTextFieldBone(renderObject);
-          return;
-      }
-    }
-
-    // Track ambient clip context so descendant images / containers /
-    // icons can adopt the surrounding clip's shape.
-    if (renderObject is RenderClipRRect &&
-        renderObject.clipBehavior != Clip.none) {
-      final raw = renderObject.borderRadius;
-      final resolved = raw is BorderRadius
-          ? raw
-          : raw.resolve(TextDirection.ltr);
-      final newCtx = ctx.withClipRadius(resolved.topLeft.x);
-      renderObject.visitChildren((c) => _detectBones(c, newCtx));
-      return;
-    }
-    if (renderObject is RenderClipOval &&
-        renderObject.clipBehavior != Clip.none) {
-      renderObject.visitChildren((c) => _detectBones(c, ctx.asOval()));
-      return;
-    }
-
-    if (renderObject is RenderParagraph) {
-      _addTextBone(renderObject, _positionOf(renderObject));
-      return;
-    }
-
-    if (renderObject is RenderImage) {
-      _addImageBone(renderObject, _positionOf(renderObject), ctx);
-      return;
-    }
-
-    // RenderDecoratedBox (a Container with BoxDecoration). Three cases:
-    //  1. Leaf with fill → solid bone, stop recursion.
-    //  2. Has fill AND has bone descendants → emit a low-opacity *backdrop*
-    //     bone for the card silhouette, then recurse so inner content
-    //     bones layer on top. Without this the gradient wallet card,
-    //     analytics Card panels, and music hero artwork would be invisible
-    //     in the skeleton — only their inner text/icons would draw.
-    //  3. No fill (border-only) → handled further down.
-    if (renderObject is RenderDecoratedBox) {
-      final decoration = renderObject.decoration;
-      if (decoration is BoxDecoration) {
-        final c = decoration.color;
-        final hasVisibleColor = c != null && c.a > 0;
-        final hasFill =
-            hasVisibleColor ||
-            decoration.gradient != null ||
-            decoration.image != null;
-        if (hasFill) {
-          if (decoration.shape == BoxShape.circle ||
-              !_hasBoneDescendant(renderObject)) {
-            _addDecoratedBoxBone(
-              renderObject,
-              _positionOf(renderObject),
-              decoration,
-              ctx,
-            );
-            return;
-          }
-          _addDecoratedBoxBone(
-            renderObject,
-            _positionOf(renderObject),
-            decoration,
-            ctx,
-            backdrop: true,
-          );
-          // Fall through to recurse so the inner content layers on top.
+      case RenderDecoratedBox(decoration: final ShapeDecoration d):
+        if (!_isVisible(d.color) && d.gradient == null && d.image == null) {
+          return null;
         }
-      }
+        return _surfaceFromShape(d.shape, ro.size);
+      case RenderPhysicalShape():
+        return _isVisible(ro.color) ? _materialShape(ro) : null;
+      case RenderPhysicalModel():
+        return _isVisible(ro.color) ? _materialShape(ro) : null;
     }
-
-    // `Container(color: x)` (and bare `ColoredBox`) use the private
-    // `_RenderColoredBox` instead of `RenderDecoratedBox`. Same two-case
-    // treatment as above.
-    if (renderObject is RenderBox && _isColoredBox(renderObject)) {
-      if (!_hasBoneDescendant(renderObject)) {
-        _addColoredBoxBone(renderObject, ctx);
-        return;
-      }
-      _addColoredBoxBone(renderObject, ctx, backdrop: true);
-      // Fall through to recurse.
-    }
-
-    // Material/Card/PhysicalShape — covers ElevatedButton, FilledButton,
-    // OutlinedButton, TextButton, Chip, ActionChip, FloatingActionButton,
-    // and Card. Buttons and chips are short and become a single rounded
-    // bone; tall shapes (Cards, surfaces) emit a backdrop bone so the
-    // card silhouette is visible, then recurse to bone the content.
-    if (renderObject is RenderPhysicalShape) {
-      if (_isPhysicalShapeLeaf(renderObject)) {
-        _addPhysicalShapeBone(renderObject);
-        return;
-      }
-      _addPhysicalShapeBone(renderObject, backdrop: true);
-      // Fall through to recurse.
-    }
-    if (renderObject is RenderPhysicalModel) {
-      if (_isPhysicalShapeLeaf(renderObject)) {
-        _addPhysicalModelBone(renderObject);
-        return;
-      }
-      _addPhysicalModelBone(renderObject, backdrop: true);
-      // Fall through to recurse.
-    }
-
-    // Form controls (Switch, Checkbox, Radio, Slider) and TextField
-    // editable region — detected by render-object type name since most
-    // subtypes are private to flutter/material. Each gets a widget-shaped
-    // skeleton (track + thumb, ring, outlined square) instead of a
-    // generic pill so the loading state hints at the actual control.
-    if (renderObject is RenderBox && _matchesCustomLeafName(renderObject)) {
-      _addCustomLeafBone(renderObject);
-      return;
-    }
-
-    // CustomPaint that draws something but has no bone descendants.
-    if (renderObject is RenderCustomPaint &&
-        !_hasBoneDescendant(renderObject)) {
-      _addCustomLeafBone(renderObject);
-      return;
-    }
-
-    // Border-only decorations (e.g. Divider) — render a thin line bone.
-    if (renderObject is RenderDecoratedBox) {
-      final decoration = renderObject.decoration;
-      if (decoration is BoxDecoration &&
-          decoration.border != null &&
-          !_hasBoneDescendant(renderObject)) {
-        _addBorderBone(renderObject, decoration);
-        return;
-      }
-    }
-
-    renderObject.visitChildren((c) => _detectBones(c, ctx));
+    return _isVisible(_colors[ro]) ? (circle: false, radius: null) : null;
   }
 
-  // ---- icon ----
+  bool _isVisible(Color? color) => color != null && color.a > 0;
 
-  /// Icons are identified by widget identity (`Icon` widget) via the
-  /// element-tree walk. The widget's outer render object is typically a
-  /// `RenderSemanticsAnnotations` or `RenderConstrainedBox` whose bounds
-  /// match the visible icon — close enough to draw a chunky rounded
-  /// square in place of the glyph, with the corner radius honouring any
-  /// surrounding [ClipRRect] / [ClipOval].
-  void _addIconBoneFromBox(RenderBox r, _DetectContext ctx) {
-    if (r.size.isEmpty) return;
-    final transform = _transformOf(r);
-    final offset = _positionOf(r);
-    if (ctx.clipOval) {
-      _bones.add(
-        Bone(
-          offset: offset,
-          size: r.size,
-          type: BoneType.circle,
-          transform: transform,
-        ),
+  _Surface _materialShape(RenderBox ro) {
+    if (ro is RenderPhysicalModel) {
+      final radius = ro.borderRadius;
+      return (
+        circle: ro.shape == BoxShape.circle,
+        radius: radius == BorderRadius.zero ? null : radius,
       );
-      return;
     }
-    final radius = ctx.clipRadius ?? (r.size.shortestSide / 4);
-    _bones.add(
-      Bone(
-        offset: offset,
-        size: r.size,
-        type: BoneType.roundedRect,
-        cornerRadius: radius,
-        transform: transform,
-      ),
+    final clipper = (ro as RenderPhysicalShape).clipper;
+    return _surfaceFromShape(
+      clipper is ShapeBorderClipper ? clipper.shape : null,
+      ro.size,
     );
   }
 
-  // ---- text ----
-
-  void _addTextBone(RenderParagraph p, Offset offset) {
-    final size = p.size;
-    if (size.isEmpty) return;
-    final transform = _transformOf(p);
-    final plain = p.text.toPlainText();
-    if (plain.isEmpty) {
-      _bones.add(
-        Bone(
-          offset: offset,
-          size: size,
-          type: BoneType.roundedRect,
-          cornerRadius: 4,
-          transform: transform,
-        ),
+  _Surface _surfaceFromShape(ShapeBorder? shape, Size size) {
+    if (shape is CircleBorder) return (circle: true, radius: null);
+    if (shape is StadiumBorder) {
+      return (
+        circle: false,
+        radius: BorderRadius.circular(size.shortestSide / 2),
       );
-      return;
     }
-
-    List<Rect>? lineRects;
+    if (shape is BoxBorder) return (circle: false, radius: null);
     try {
-      final boxes = p.getBoxesForSelection(
-        TextSelection(baseOffset: 0, extentOffset: plain.length),
-      );
-      // Group boxes by approximate top → one entry per visual line.
-      final lines = <List<TextBox>>[];
-      for (final b in boxes) {
-        var added = false;
-        for (final line in lines) {
-          if ((line.first.top - b.top).abs() < 2) {
-            line.add(b);
-            added = true;
-            break;
-          }
-        }
-        if (!added) lines.add([b]);
-      }
-      if (lines.isNotEmpty) {
-        lineRects = [
-          for (final line in lines)
-            Rect.fromLTRB(
-              line.map((b) => b.left).reduce((a, b) => a < b ? a : b),
-              line.map((b) => b.top).reduce((a, b) => a < b ? a : b),
-              line.map((b) => b.right).reduce((a, b) => a > b ? a : b),
-              line.map((b) => b.bottom).reduce((a, b) => a > b ? a : b),
-            ),
-        ];
+      // Every rectangular border has a `borderRadius`, but no shared type
+      // declares it. Unlike class names, member names survive obfuscation.
+      final Object? radius = (shape as dynamic).borderRadius;
+      if (radius is BorderRadiusGeometry) {
+        return (circle: false, radius: radius.resolve(_config.textDirection));
       }
     } catch (_) {
-      // Some paragraph configurations (e.g. with placeholders) may throw.
+      // A custom shape. Guess below.
     }
+    final square = (size.width - size.height).abs() < 2;
+    if (square && size.shortestSide <= 80) return (circle: true, radius: null);
+    return (
+      circle: false,
+      radius: BorderRadius.circular(math.min(size.height / 2, 24)),
+    );
+  }
 
+  /// Text on a cover image would vanish, because both bones have the same
+  /// colour. A solid bone with a later bone on it becomes a backdrop, and a
+  /// surface hidden behind another one goes away.
+  ///
+  /// A circle only gives way to text, so an online dot leaves an avatar alone.
+  // ponytail: compares pairs, fine for the few hundred bones a screen holds.
+  void _dimBackgrounds() {
+    bool isFill(Bone b) => b.type != BoneType.text && b.strokeWidth == null;
+    for (var i = _bones.length - 1; i >= 0; i--) {
+      final under = _bones[i];
+      if (!isFill(under)) continue;
+      var dim = false;
+      var covered = false;
+      for (var j = i + 1; j < _bones.length && !covered; j++) {
+        final over = _bones[j];
+        if (!under.bounds.overlaps(over.bounds)) continue;
+        final shared = under.bounds.intersect(over.bounds);
+        covered =
+            over.type == BoneType.roundedRect &&
+            isFill(over) &&
+            _covers(shared, under.bounds);
+        dim |=
+            (under.type != BoneType.circle || over.type == BoneType.text) &&
+            _area(shared) >= _area(over.bounds) / 2;
+      }
+      if (covered) {
+        _bones.removeAt(i);
+      } else if (dim && under.opacityScale == 1) {
+        _bones[i] = under.withOpacityScale(_backdropOpacity);
+      }
+    }
+  }
+
+  double _area(Rect r) => r.width * r.height;
+
+  /// Whether [outer] reaches every edge of [inner], give or take rounding.
+  bool _covers(Rect outer, Rect inner) =>
+      outer.left <= inner.left + 0.5 &&
+      outer.top <= inner.top + 0.5 &&
+      outer.right >= inner.right - 0.5 &&
+      outer.bottom >= inner.bottom - 0.5;
+
+  // ---- bones ----
+
+  /// Adds one bone for the part of [box] at [at] with [size] (all of it by
+  /// default), unless an ancestor clips it away.
+  ///
+  /// Without a [radius] of its own the bone's corners are [softness], except
+  /// where they sit in the corner of a rounded clip.
+  void _addBone(
+    RenderBox box,
+    _DetectContext ctx, {
+    Offset at = Offset.zero,
+    Size? size,
+    bool circle = false,
+    BorderRadius? radius,
+    double softness = 4,
+    BoneType? type,
+    List<Rect>? lineRects,
+    double? strokeWidth,
+    double opacityScale = 1,
+  }) {
+    final local = at & (size ?? box.size);
+    if (local.isEmpty) return;
+    final matrix = _transformOf(box);
+    if (matrix == null) return;
+    final translation = MatrixUtils.getAsTranslation(matrix);
+    final bounds = MatrixUtils.transformRect(matrix, local);
+    final clip = ctx.clip;
+    if (clip != null && !clip.overlaps(bounds)) return;
+
+    var isCircle = circle;
+    if (radius == null && !circle) {
+      final shape = ctx.shapeRect;
+      if (shape != null && ctx.shapeIsOval) {
+        isCircle = type == null && _covers(bounds, shape);
+      }
+      radius = shape == null || ctx.shapeIsOval
+          ? BorderRadius.circular(softness)
+          : _cornersInside(shape, ctx.shapeRadius, bounds, softness);
+    }
     _bones.add(
       Bone(
-        offset: offset,
-        size: size,
-        type: BoneType.text,
-        cornerRadius: 4,
+        rect: translation == null ? local : local.shift(translation),
+        bounds: bounds,
+        type: type ?? (isCircle ? BoneType.circle : BoneType.roundedRect),
+        borderRadius: radius ?? BorderRadius.zero,
         lineRects: lineRects,
-        transform: transform,
+        transform: translation == null ? matrix : null,
+        clip: clip == null || _covers(clip, bounds) ? null : clip,
+        strokeWidth: strokeWidth,
+        opacityScale: opacityScale,
       ),
     );
   }
 
-  // ---- generic shape leaves ----
+  BorderRadius _cornersInside(
+    Rect clip,
+    BorderRadius clipRadius,
+    Rect bounds,
+    double softness,
+  ) {
+    final left = bounds.left <= clip.left + 0.5;
+    final top = bounds.top <= clip.top + 0.5;
+    final right = bounds.right >= clip.right - 0.5;
+    final bottom = bounds.bottom >= clip.bottom - 0.5;
+    final soft = Radius.circular(softness);
+    return BorderRadius.only(
+      topLeft: left && top ? clipRadius.topLeft : soft,
+      topRight: right && top ? clipRadius.topRight : soft,
+      bottomLeft: left && bottom ? clipRadius.bottomLeft : soft,
+      bottomRight: right && bottom ? clipRadius.bottomRight : soft,
+    );
+  }
 
-  void _addColoredBoxBone(
+  void _addShape(RenderBox box, _DetectContext ctx, SkeletonShape shape) {
+    final radius = shape.radius.resolve(_config.textDirection);
+    _addBone(
+      box,
+      ctx,
+      circle: shape.circle,
+      // Square corners still follow a ClipRRect around them.
+      radius: radius == BorderRadius.zero ? null : radius,
+      softness: 0,
+    );
+  }
+
+  void _addText(RenderParagraph p, _DetectContext ctx) {
+    List<Rect>? lines;
+    final length = p.text.toPlainText().length;
+    if (length > 0) {
+      try {
+        // One entry per visual line.
+        final rects = <Rect>[];
+        for (final box in p.getBoxesForSelection(
+          TextSelection(baseOffset: 0, extentOffset: length),
+          boxHeightStyle: ui.BoxHeightStyle.max,
+        )) {
+          final rect = box.toRect();
+          final i = rects.indexWhere((r) => (r.top - rect.top).abs() < 2);
+          if (i < 0) {
+            rects.add(rect);
+          } else {
+            rects[i] = rects[i].expandToInclude(rect);
+          }
+        }
+        if (rects.isNotEmpty) {
+          lines = [
+            for (final r in rects)
+              Rect.fromCenter(
+                center: r.center,
+                width: r.width,
+                height: r.height * _config.textHeightFactor,
+              ),
+          ];
+        }
+      } catch (_) {
+        // Some paragraphs (with placeholders, for example) may throw.
+      }
+    }
+    _addBone(
+      p,
+      ctx,
+      type: BoneType.text,
+      radius: BorderRadius.circular(4),
+      lineRects: lines,
+    );
+  }
+
+  /// Adds the bones of a known control. False means [r] isn't one.
+  bool _addControl(RenderBox r, _DetectContext ctx) {
+    final size = r.size;
+    switch (_kinds[r]) {
+      case null:
+        return false;
+      case _WidgetKind.progress:
+        break; // A spinner is already a loading state.
+      case _WidgetKind.icon:
+        _addBone(r, ctx, softness: size.shortestSide / 4);
+      case _WidgetKind.radio:
+        final ring = _drawnPart(size, const Size(20, 20));
+        _addBone(
+          r,
+          ctx,
+          at: ring.topLeft,
+          size: ring.size,
+          circle: true,
+          strokeWidth: 2,
+        );
+      case _WidgetKind.checkbox:
+        final square = _drawnPart(size, const Size(18, 18));
+        _addBone(
+          r,
+          ctx,
+          at: square.topLeft,
+          size: square.size,
+          radius: BorderRadius.circular(3),
+          strokeWidth: 2,
+        );
+      case _WidgetKind.textField:
+        _addBone(r, ctx, radius: BorderRadius.circular(8));
+      case _WidgetKind.switchControl:
+        final track = _drawnPart(size, const Size(52, 32));
+        final thumb = track.height * 0.75;
+        final inset = (track.height - thumb) / 2;
+        _addTrackAndThumb(
+          r,
+          ctx,
+          track: track,
+          thumb:
+              Offset(track.right - inset - thumb, track.top + inset) &
+              Size.square(thumb),
+        );
+      case _WidgetKind.slider:
+        // The box is much taller than the track it draws.
+        final center = size.center(Offset.zero);
+        _addTrackAndThumb(
+          r,
+          ctx,
+          track: Rect.fromCenter(center: center, width: size.width, height: 4),
+          thumb: Rect.fromCircle(center: center, radius: 10),
+        );
+      case _WidgetKind.button:
+        // The outer box includes the tap target's padding; the Material
+        // inside is the part you see. Buttons without one are just text.
+        final material = _firstMaterial(r);
+        if (material == null) return false;
+        final shape = _materialShape(material);
+        _addBone(
+          material,
+          ctx,
+          circle: shape.circle,
+          radius: shape.radius ?? BorderRadius.circular(4),
+        );
+    }
+    return true;
+  }
+
+  /// Small controls sit in the middle of a much larger tap target.
+  Rect _drawnPart(Size box, Size drawn) => Rect.fromCenter(
+    center: box.center(Offset.zero),
+    width: math.min(box.width, drawn.width),
+    height: math.min(box.height, drawn.height),
+  );
+
+  RenderBox? _firstMaterial(RenderObject ro) {
+    if (ro is RenderPhysicalShape || ro is RenderPhysicalModel) {
+      return ro as RenderBox;
+    }
+    RenderBox? found;
+    _visitPainted(ro, (child) => found ??= _firstMaterial(child));
+    return found;
+  }
+
+  void _addTrackAndThumb(
     RenderBox r,
     _DetectContext ctx, {
-    bool backdrop = false,
+    required Rect track,
+    required Rect thumb,
   }) {
-    if (r.size.isEmpty) return;
-    final transform = _transformOf(r);
-    final offset = _positionOf(r);
-    final opacity = backdrop ? _backdropOpacity : 1.0;
-    if (ctx.clipOval) {
-      _bones.add(
-        Bone(
-          offset: offset,
-          size: r.size,
-          type: BoneType.circle,
-          transform: transform,
-          opacityScale: opacity,
-        ),
-      );
-      return;
-    }
-    final radius = ctx.clipRadius ?? 4.0;
-    _bones.add(
-      Bone(
-        offset: offset,
-        size: r.size,
-        type: BoneType.roundedRect,
-        cornerRadius: radius,
-        transform: transform,
-        opacityScale: opacity,
-      ),
+    _addBone(
+      r,
+      ctx,
+      at: track.topLeft,
+      size: track.size,
+      radius: BorderRadius.circular(track.height / 2),
+      opacityScale: 0.55,
     );
+    _addBone(r, ctx, at: thumb.topLeft, size: thumb.size, circle: true);
   }
 
-  void _addPhysicalShapeBone(RenderPhysicalShape r, {bool backdrop = false}) {
-    if (r.size.isEmpty) return;
+  /// A [CustomPaint] with nothing inside is almost always a chart. Small
+  /// squares become a circle (donut, gauge), wide panels a row of bars, and
+  /// the rest a plain block.
+  void _addChart(RenderBox r, _DetectContext ctx) {
     final size = r.size;
-    final offset = _positionOf(r);
-    final transform = _transformOf(r);
-    final opacity = backdrop ? _backdropOpacity : 1.0;
-
-    // Material widgets wrap their `ShapeBorder` in a private `_ShapeBorderClipper`.
-    // Inspect dynamically so we can read accurate corner radii from
-    // `RoundedRectangleBorder`, `StadiumBorder`, etc.
-    final shape = _shapeFromClipper(r.clipper);
-
-    if (shape is CircleBorder) {
-      _bones.add(
-        Bone(
-          offset: offset,
-          size: size,
-          type: BoneType.circle,
-          transform: transform,
-          opacityScale: opacity,
-        ),
-      );
-      return;
-    }
-    if (shape is StadiumBorder) {
-      _bones.add(
-        Bone(
-          offset: offset,
-          size: size,
-          type: BoneType.roundedRect,
-          cornerRadius: size.height / 2,
-          transform: transform,
-          opacityScale: opacity,
-        ),
-      );
-      return;
-    }
-
-    double? radius = _radiusFromShape(shape);
-    if (radius == null) {
-      // Heuristic fallback for unknown shapes.
-      if ((size.width - size.height).abs() < 2 && size.shortestSide <= 80) {
-        _bones.add(
-          Bone(
-            offset: offset,
-            size: size,
-            type: BoneType.circle,
-            transform: transform,
-            opacityScale: opacity,
-          ),
-        );
-        return;
-      }
-      final half = size.height / 2;
-      radius = half < 24 ? half : 24.0;
-    }
-    _bones.add(
-      Bone(
-        offset: offset,
-        size: size,
-        type: BoneType.roundedRect,
-        cornerRadius: radius,
-        transform: transform,
-        opacityScale: opacity,
-      ),
-    );
-  }
-
-  /// Pull a [ShapeBorder] out of a [CustomClipper] using dynamic dispatch
-  /// because Flutter's `_ShapeBorderClipper` is private.
-  ShapeBorder? _shapeFromClipper(CustomClipper<Path>? clipper) {
-    if (clipper == null) return null;
-    try {
-      final dynamic c = clipper;
-      final shape = c.shape;
-      if (shape is ShapeBorder) return shape;
-    } catch (_) {}
-    return null;
-  }
-
-  /// Best-effort corner radius from any rectangular [ShapeBorder] subclass
-  /// that exposes a `borderRadius` property.
-  double? _radiusFromShape(ShapeBorder? shape) {
-    if (shape == null) return null;
-    try {
-      final dynamic s = shape;
-      final br = s.borderRadius;
-      if (br is BorderRadius) return br.topLeft.x;
-      if (br is BorderRadiusDirectional) return br.topStart.x;
-    } catch (_) {}
-    return null;
-  }
-
-  void _addPhysicalModelBone(RenderPhysicalModel r, {bool backdrop = false}) {
-    if (r.size.isEmpty) return;
-    final transform = _transformOf(r);
-    final opacity = backdrop ? _backdropOpacity : 1.0;
-    if (r.shape == BoxShape.circle) {
-      _bones.add(
-        Bone(
-          offset: _positionOf(r),
-          size: r.size,
-          type: BoneType.circle,
-          transform: transform,
-          opacityScale: opacity,
-        ),
-      );
-      return;
-    }
-    final radius = r.borderRadius?.topLeft.x ?? 4.0;
-    _bones.add(
-      Bone(
-        offset: _positionOf(r),
-        size: r.size,
-        type: BoneType.roundedRect,
-        cornerRadius: radius == 0 ? 4 : radius,
-        transform: transform,
-        opacityScale: opacity,
-      ),
-    );
-  }
-
-  // ---- form-control specific shapes ----
-
-  /// Bone for form controls, charts, and TextField content. Each control
-  /// type produces a shape that mirrors the real widget so the skeleton
-  /// "reads" as a switch / radio / slider / checkbox / chart rather than a
-  /// featureless pill.
-  void _addCustomLeafBone(RenderObject ro) {
-    if (ro is! RenderBox || ro.size.isEmpty) return;
-    final name = ro.runtimeType.toString();
-
-    if (name.contains('Switch')) {
-      _addSwitchBones(ro);
-      return;
-    }
-    if (name.contains('Slider')) {
-      _addSliderBones(ro);
-      return;
-    }
-    if (name.contains('Radio')) {
-      _addRadioBone(ro);
-      return;
-    }
-    if (name.contains('Checkbox')) {
-      _addCheckboxBone(ro);
-      return;
-    }
-
-    // Leaf RenderCustomPaint without a child is almost always a chart,
-    // gauge, donut, or sparkline. Pick a shape that *looks* like a chart
-    // — circle for square donut/pie/gauge, multiple "bars" for wide chart
-    // panels — so the loading state actually signals "chart" instead of
-    // a featureless rectangle.
-    if (ro is RenderCustomPaint) {
-      _addChartBones(ro);
-      return;
-    }
-
-    // Editable text fields and any other unspecified leaves.
-    _bones.add(
-      Bone(
-        offset: _positionOf(ro),
-        size: ro.size,
-        type: BoneType.roundedRect,
-        cornerRadius: 4,
-        transform: _transformOf(ro),
-      ),
-    );
-  }
-
-  /// Heuristic chart-shaped bone for leaf [RenderCustomPaint]s.
-  ///
-  /// - **Square + small** (≤ 200px shortest side, square within 15%) →
-  ///   circle, for donuts / pies / gauges / radial widgets.
-  /// - **Wide + tall** (aspect ≥ 1.4, height ≥ 50px) → a row of bars of
-  ///   varying heights, which reads convincingly as any kind of x-axis
-  ///   chart (bar / line / area / sparkline). Skeleton screens commonly
-  ///   simplify charts to bars regardless of the real chart type, since
-  ///   bars communicate "data here" without committing to specifics.
-  /// - **Otherwise** → rounded rect (icon-like or unknown).
-  void _addChartBones(RenderBox r) {
-    final size = r.size;
-    final offset = _positionOf(r);
-    final transform = _transformOf(r);
+    if (size.isEmpty) return;
     final aspect = size.width / size.height;
-
-    if ((aspect - 1.0).abs() < 0.15 && size.shortestSide <= 200) {
-      _bones.add(
-        Bone(
-          offset: offset,
-          size: size,
-          type: BoneType.circle,
-          transform: transform,
-        ),
-      );
-      return;
-    }
-
-    if (aspect >= 1.4 && size.height >= 50) {
-      // Bar heights chosen to look like real-world chart data — varied
-      // enough to read as a bar chart, not too uniform to look fake.
+    if ((aspect - 1).abs() < 0.15 && size.shortestSide <= 200) {
+      _addBone(r, ctx, circle: true);
+    } else if (aspect >= 1.4 && size.height >= 50) {
       const heights = [0.55, 0.85, 0.40, 0.70, 0.60, 0.90, 0.48];
-      const n = 7;
-      // Bars take ~2/3 of the width, spaced evenly.
-      final barWidth = size.width / (n * 1.6);
-      final spacing = (size.width - n * barWidth) / (n + 1);
-      for (var i = 0; i < n; i++) {
-        final h = heights[i] * size.height;
-        final x = spacing * (i + 1) + barWidth * i;
-        final y = size.height - h;
-        _bones.add(
-          Bone(
-            offset: offset + Offset(x, y),
-            size: Size(barWidth, h),
-            type: BoneType.roundedRect,
-            cornerRadius: 4,
-            transform: transform,
-          ),
+      final width = size.width / (heights.length * 1.6);
+      final gap = (size.width - heights.length * width) / (heights.length + 1);
+      for (final (i, h) in heights.indexed) {
+        _addBone(
+          r,
+          ctx,
+          at: Offset(gap + (gap + width) * i, size.height * (1 - h)),
+          size: Size(width, size.height * h),
+          radius: BorderRadius.circular(4),
         );
       }
-      return;
+    } else {
+      _addBone(r, ctx, radius: BorderRadius.circular(4));
     }
-
-    _bones.add(
-      Bone(
-        offset: offset,
-        size: size,
-        type: BoneType.roundedRect,
-        cornerRadius: 4,
-        transform: transform,
-      ),
-    );
   }
 
-  /// Switch → outlined pill (track) + filled circle (thumb on the
-  /// trailing side). Reads as an actual switch instead of a featureless
-  /// pill.
-  void _addSwitchBones(RenderBox r) {
-    final size = r.size;
-    final offset = _positionOf(r);
-    final transform = _transformOf(r);
-    // Track: pill outline at full bone bounds.
-    _bones.add(
-      Bone(
-        offset: offset,
-        size: size,
-        type: BoneType.roundedRect,
-        cornerRadius: size.height / 2,
-        transform: transform,
-        opacityScale: 0.55,
-      ),
-    );
-    // Thumb: filled circle, slightly inset, positioned on the trailing
-    // side so the silhouette matches the more-common "on" Switch visual.
-    final inset = (size.height * 0.18).clamp(2.0, 6.0);
-    final thumbDiameter = (size.height - inset * 2).clamp(8.0, size.height);
-    final thumbX = (size.width - thumbDiameter - inset).clamp(
-      0.0,
-      size.width - thumbDiameter,
-    );
-    final thumbY = (size.height - thumbDiameter) / 2;
-    _bones.add(
-      Bone(
-        offset: offset + Offset(thumbX, thumbY),
-        size: Size(thumbDiameter, thumbDiameter),
-        type: BoneType.circle,
-        transform: transform,
-      ),
-    );
-  }
-
-  /// Slider → thin track running across the bone's centre + a filled
-  /// thumb circle near the centre. The whole slider's render box is
-  /// taller than its visible track, so we draw the track as a thin strip
-  /// rather than filling the bounds.
-  void _addSliderBones(RenderBox r) {
-    final size = r.size;
-    final offset = _positionOf(r);
-    final transform = _transformOf(r);
-    const trackHeight = 4.0;
-    final trackY = (size.height - trackHeight) / 2;
-    _bones.add(
-      Bone(
-        offset: offset + Offset(0, trackY),
-        size: Size(size.width, trackHeight),
-        type: BoneType.roundedRect,
-        cornerRadius: trackHeight / 2,
-        transform: transform,
-        opacityScale: 0.55,
-      ),
-    );
-    const thumbDiameter = 20.0;
-    final thumbX = (size.width - thumbDiameter) / 2;
-    final thumbY = (size.height - thumbDiameter) / 2;
-    _bones.add(
-      Bone(
-        offset: offset + Offset(thumbX, thumbY),
-        size: const Size(thumbDiameter, thumbDiameter),
-        type: BoneType.circle,
-        transform: transform,
-      ),
-    );
-  }
-
-  /// Radio → ring (stroked circle) instead of a filled disc, so it reads
-  /// as a radio button rather than a CircleAvatar.
-  void _addRadioBone(RenderBox r) {
-    _bones.add(
-      Bone(
-        offset: _positionOf(r),
-        size: r.size,
-        type: BoneType.circle,
-        transform: _transformOf(r),
-        strokeWidth: 2.0,
-      ),
-    );
-  }
-
-  /// TextField / TextFormField → single rounded-rect bone covering the
-  /// whole field. Without this the prefix/suffix icons, label, hint, and
-  /// the editable region inside each emit their own bone, giving the
-  /// loading state a "boxes inside the box" look.
-  void _addTextFieldBone(RenderBox r) {
-    if (r.size.isEmpty) return;
-    _bones.add(
-      Bone(
-        offset: _positionOf(r),
-        size: r.size,
-        type: BoneType.roundedRect,
-        cornerRadius: 8,
-        transform: _transformOf(r),
-      ),
-    );
-  }
-
-  /// Checkbox → outlined rounded square. Without checked state this is
-  /// the universal "checkbox" silhouette.
-  void _addCheckboxBone(RenderBox r) {
-    _bones.add(
-      Bone(
-        offset: _positionOf(r),
-        size: r.size,
-        type: BoneType.roundedRect,
-        cornerRadius: 3,
-        transform: _transformOf(r),
-        strokeWidth: 2.0,
-      ),
-    );
-  }
-
-  /// Border-only decorations like [Divider]. Renders a thin bone matching
-  /// the visible border edge instead of a full-rect fill.
-  void _addBorderBone(RenderDecoratedBox r, BoxDecoration deco) {
-    if (r.size.isEmpty) return;
-    final size = r.size;
-    final offset = _positionOf(r);
-    final border = deco.border;
-    // Pick the thickest visible side.
+  /// Border-only decorations such as `Divider` become a line where the border
+  /// is, not a filled box.
+  void _addBorder(RenderDecoratedBox r, _DetectContext ctx) {
+    final decoration = r.decoration;
+    if (decoration is! BoxDecoration) return;
+    final border = decoration.border;
+    if (border == null) return;
     var thickness = 1.0;
     var top = 0.0;
     if (border is Border) {
-      final sides = [border.top, border.right, border.bottom, border.left];
-      final widest = sides.reduce((a, b) => a.width >= b.width ? a : b);
-      thickness = widest.width > 0 ? widest.width : 1.0;
-      // Place the bone where the visible border lives. For a typical Divider
-      // (bottom border) this puts the line at the bottom edge.
+      final widest = [
+        border.top.width,
+        border.right.width,
+        border.bottom.width,
+        border.left.width,
+      ].reduce(math.max);
+      if (widest > 0) thickness = widest;
       if (border.bottom.width > 0 && border.top.width == 0) {
-        top = size.height - thickness;
-      } else if (border.top.width > 0 && border.bottom.width == 0) {
-        top = 0;
-      } else {
-        top = (size.height - thickness) / 2;
+        top = r.size.height - thickness;
+      } else if (border.top.width == 0 || border.bottom.width > 0) {
+        top = (r.size.height - thickness) / 2;
       }
     }
-    _bones.add(
-      Bone(
-        offset: offset + Offset(0, top),
-        size: Size(size.width, thickness),
-        type: BoneType.roundedRect,
-        cornerRadius: thickness / 2,
-        transform: _transformOf(r),
-      ),
+    _addBone(
+      r,
+      ctx,
+      at: Offset(0, top),
+      size: Size(r.size.width, thickness),
+      radius: BorderRadius.circular(thickness / 2),
     );
   }
 
-  void _addImageBone(RenderImage r, Offset offset, _DetectContext ctx) {
-    if (r.size.isEmpty) return;
-    final transform = _transformOf(r);
-    if (ctx.clipOval) {
-      _bones.add(
-        Bone(
-          offset: offset,
-          size: r.size,
-          type: BoneType.circle,
-          transform: transform,
-        ),
-      );
-      return;
-    }
-    final radius = ctx.clipRadius ?? 8.0;
-    _bones.add(
-      Bone(
-        offset: offset,
-        size: r.size,
-        type: BoneType.roundedRect,
-        cornerRadius: radius,
-        transform: transform,
-      ),
-    );
-  }
+  // ---- noticing changes ----
 
-  void _addDecoratedBoxBone(
-    RenderDecoratedBox r,
-    Offset offset,
-    BoxDecoration deco,
-    _DetectContext ctx, {
-    bool backdrop = false,
-  }) {
-    final transform = _transformOf(r);
-    final opacity = backdrop ? _backdropOpacity : 1.0;
-    // Decoration's own circle wins over ambient context.
-    if (deco.shape == BoxShape.circle) {
-      _bones.add(
-        Bone(
-          offset: offset,
-          size: r.size,
-          type: BoneType.circle,
-          transform: transform,
-          opacityScale: opacity,
-        ),
+  /// A cheap summary of everything the bones are made from: which render
+  /// objects are painted, where, how big, and with what text or decoration.
+  // ponytail: misses changes that keep all of those, such as an animated
+  // Transform or a colour turning transparent. Hash those too if it matters.
+  int _fingerprintOf(RenderObject root) {
+    var hash = root is RenderBox ? root.size.hashCode : 0;
+    void visit(RenderObject ro) {
+      final parentData = ro.parentData;
+      hash = Object.hash(
+        hash,
+        identityHashCode(ro),
+        ro is RenderBox ? ro.size : null,
+        parentData is BoxParentData ? parentData.offset : null,
+        switch (ro) {
+          RenderParagraph() => identityHashCode(ro.text),
+          RenderDecoratedBox() => identityHashCode(ro.decoration),
+          _ => null,
+        },
       );
-      return;
+      if (ro is! RenderSkeletonIgnore && ro is! RenderSkeletonOmit) {
+        _visitPainted(ro, visit);
+      }
     }
-    if (ctx.clipOval) {
-      _bones.add(
-        Bone(
-          offset: offset,
-          size: r.size,
-          type: BoneType.circle,
-          transform: transform,
-          opacityScale: opacity,
-        ),
-      );
-      return;
-    }
-    // Decoration's own borderRadius wins over ambient clip radius. Fall
-    // back to ambient clip radius, then to the default 4.
-    var radius = ctx.clipRadius ?? 4.0;
-    final br = deco.borderRadius;
-    if (br is BorderRadius) {
-      radius = br.topLeft.x;
-    }
-    _bones.add(
-      Bone(
-        offset: offset,
-        size: r.size,
-        type: BoneType.roundedRect,
-        cornerRadius: radius,
-        transform: transform,
-        opacityScale: opacity,
-      ),
-    );
+
+    _visitPainted(root, visit);
+    return hash;
   }
 }
