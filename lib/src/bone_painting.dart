@@ -1,288 +1,217 @@
 part of 'render_mirror_skeleton.dart';
 
-/// Pulse mode multiplies the bone alpha by a smooth triangle wave so the
-/// skeleton "breathes" between [_pulseMin] and 1.0.
+/// The lowest opacity in each of the styles that change opacity.
 const double _pulseMin = 0.55;
-
-/// Fade mode dips deeper than pulse for a more pronounced blink.
 const double _fadeMin = 0.2;
-
-/// Floor opacity for bones outside the wave's reach. Anything farther than
-/// the wave band from the wave's centre dims to this value instead of going
-/// fully transparent — keeps the skeleton readable as a whole.
 const double _waveMin = 0.45;
 
-extension _BonePainting on RenderMirrorSkeleton {
-  double get _pulseAlpha {
-    final controller = _shimmerController;
-    if (controller == null || !controller.isAnimating) return 1.0;
-    final v = controller.value;
-    final tri = v < 0.5 ? v * 2 : 2 - v * 2; // 0 → 1 → 0
-    switch (_style) {
-      case MirrorSkeletonStyle.pulse:
-        return _pulseMin + (1.0 - _pulseMin) * tri;
-      case MirrorSkeletonStyle.fade:
-        return _fadeMin + (1.0 - _fadeMin) * tri;
-      case MirrorSkeletonStyle.shimmer:
-      case MirrorSkeletonStyle.wave:
-        return 1.0;
-    }
-  }
+extension _BonePainting on RenderSkeletonMixin {
+  bool get _isMoving => _ticker?.isActive ?? false;
 
-  /// Per-bone alpha multiplier for [MirrorSkeletonStyle.wave]. The wave's
-  /// centre travels across the layout along the active [ShimmerDirection]
-  /// axis; bones near the centre keep full alpha, bones beyond the wave
-  /// band dim to [_waveMin]. Linear falloff keeps the math cheap and the
-  /// effect predictable.
-  double _waveAlphaFor(Bone bone) {
-    if (_style != MirrorSkeletonStyle.wave) return 1.0;
-    final controller = _shimmerController;
-    if (controller == null || !controller.isAnimating) return 1.0;
-    final isHorizontal =
-        _shimmerDirection == ShimmerDirection.leftToRight ||
-        _shimmerDirection == ShimmerDirection.rightToLeft;
+  bool get _isHorizontal =>
+      _config.direction == ShimmerDirection.leftToRight ||
+      _config.direction == ShimmerDirection.rightToLeft;
+
+  /// Where the sweep is along its axis, in the skeleton's coordinates.
+  ///
+  /// It crosses the whole screen, from just outside one edge to just outside
+  /// the other, so skeletons side by side share one sweep.
+  double _sweepCenter(double length, double band) {
     final reversed =
-        _shimmerDirection == ShimmerDirection.rightToLeft ||
-        _shimmerDirection == ShimmerDirection.bottomToTop;
-    final t = reversed ? 1.0 - controller.value : controller.value;
-    final axisLength = isHorizontal ? size.width : size.height;
-    final waveCenter = axisLength * t;
-    // Wider band than shimmer so the falloff feels like a wave rather than
-    // a moving spotlight.
-    final waveBand = (axisLength * 0.5).clamp(120.0, 400.0);
-    final boneCenter = isHorizontal
-        ? bone.offset.dx + bone.size.width / 2
-        : bone.offset.dy + bone.size.height / 2;
-    final distance = (boneCenter - waveCenter).abs();
-    if (distance >= waveBand) return _waveMin;
-    final factor = 1.0 - distance / waveBand; // 1 at centre, 0 at band edge
-    return _waveMin + (1.0 - _waveMin) * factor;
+        _config.direction == ShimmerDirection.rightToLeft ||
+        _config.direction == ShimmerDirection.bottomToTop;
+    final t = reversed ? 1 - _phase : _phase;
+    final origin = MatrixUtils.transformPoint(
+      getTransformTo(null),
+      Offset.zero,
+    );
+    return t * (length + band) -
+        band / 2 -
+        (_isHorizontal ? origin.dx : origin.dy);
   }
 
-  /// Build the fill/stroke paint for [bone] in solid-bone-color mode,
-  /// already factoring the pulse alpha and bone-specific opacity scale.
-  Paint _bonePaint(Bone bone, double pulseAlpha) {
-    final scaledAlpha = _shimmerColor.a * pulseAlpha * bone.opacityScale;
-    final color = scaledAlpha == _shimmerColor.a
-        ? _shimmerColor
-        : _shimmerColor.withValues(alpha: scaledAlpha);
-    final paint = Paint()..color = color;
-    if (bone.strokeWidth != null) {
+  double get _axisLength {
+    final screen = _config.screenSize.isEmpty
+        ? paintBounds.size
+        : _config.screenSize;
+    return _isHorizontal ? screen.width : screen.height;
+  }
+
+  void _paintBones(Canvas canvas, Offset offset) {
+    if (_bones.isEmpty) return;
+    final color = _config.color.withValues(
+      alpha: _config.color.a * _pulseOpacity,
+    );
+    final shader = _shimmerShader(color, offset);
+    final opacityOf = _waveOpacity();
+
+    // Translucent bones would add up where they overlap, showing a card's
+    // edge through the avatar on it. So draw them opaque as a mask, then
+    // colour the mask once.
+    final layered = color.a < 1;
+    var area = Rect.zero;
+    if (layered) {
+      area = _bones
+          .map((b) => b.bounds)
+          .reduce((a, b) => a.expandToInclude(b))
+          .shift(offset)
+          .inflate(1);
+      canvas.saveLayer(area, Paint());
+    }
+    final paint = Paint();
+    if (!layered) paint.shader = shader;
+    final base = layered ? const Color(0xFF000000) : color;
+    for (final bone in _bones) {
       paint
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = bone.strokeWidth!;
+        ..color = base.withValues(alpha: bone.opacityScale * opacityOf(bone))
+        ..style = bone.strokeWidth == null
+            ? PaintingStyle.fill
+            : PaintingStyle.stroke
+        ..strokeWidth = bone.strokeWidth ?? 0;
+      _paintBone(canvas, offset, bone, paint);
     }
-    return paint;
+    if (layered) {
+      canvas
+        ..drawRect(
+          area,
+          Paint()
+            ..blendMode = BlendMode.srcIn
+            ..color = shader == null ? color : const Color(0xFF000000)
+            ..shader = shader,
+        )
+        ..restore();
+    }
   }
 
-  void _paintBones(PaintingContext context, Offset offset) {
-    final pulseAlpha = _pulseAlpha;
-    final canvas = context.canvas;
-    for (final bone in _bones) {
-      final alpha = pulseAlpha * _waveAlphaFor(bone);
-      final paint = _bonePaint(bone, alpha);
-      // Transformed bones (rotated/scaled) draw in the bone's local space:
-      // apply the cumulative matrix and draw at (0, 0) of size.
-      if (bone.transform != null) {
-        canvas.save();
-        canvas.translate(offset.dx, offset.dy);
-        canvas.transform(bone.transform!.storage);
-        _drawBoneShape(canvas, Offset.zero, bone, paint);
-        canvas.restore();
-        continue;
+  double get _pulseOpacity {
+    final min = switch (_config.style) {
+      MirrorSkeletonStyle.pulse => _pulseMin,
+      MirrorSkeletonStyle.fade => _fadeMin,
+      _ => 1.0,
+    };
+    if (min == 1 || !_isMoving) return 1;
+    final triangle = 1 - (_phase * 2 - 1).abs(); // 0 → 1 → 0
+    return min + (1 - min) * triangle;
+  }
+
+  /// Bones near the wave are at full strength, the rest dimmed.
+  double Function(Bone) _waveOpacity() {
+    if (_config.style != MirrorSkeletonStyle.wave || !_isMoving) {
+      return (_) => 1;
+    }
+    final length = _axisLength;
+    final band = (length * 0.5).clamp(120.0, 400.0);
+    final center = _sweepCenter(length, band);
+    return (bone) {
+      final at = _isHorizontal ? bone.bounds.center.dx : bone.bounds.center.dy;
+      final near = math.max(0.0, 1 - (at - center).abs() / band);
+      return _waveMin + (1 - _waveMin) * near;
+    };
+  }
+
+  /// The bone colour with the highlight in it. One gradient serves all bones.
+  ui.Shader? _shimmerShader(Color color, Offset offset) {
+    if (_config.style != MirrorSkeletonStyle.shimmer || !_isMoving) return null;
+    final length = _axisLength;
+    final band = (length * 0.3).clamp(80.0, 240.0);
+    final center =
+        _sweepCenter(length, band) + (_isHorizontal ? offset.dx : offset.dy);
+    Offset at(double v) => _isHorizontal ? Offset(v, 0) : Offset(0, v);
+    final highlight = Color.alphaBlend(
+      _config.highlightColor.withValues(alpha: _config.highlightIntensity),
+      color,
+    );
+    return ui.Gradient.linear(
+      at(center - band / 2),
+      at(center + band / 2),
+      [color, highlight, color],
+      const [0, 0.5, 1],
+    );
+  }
+
+  void _paintBone(Canvas canvas, Offset offset, Bone bone, Paint paint) {
+    final clip = bone.clip;
+    if (clip != null) {
+      canvas
+        ..save()
+        ..clipRect(clip.shift(offset));
+    }
+    final transform = bone.transform;
+    if (transform == null) {
+      for (final shape in _shapesOf(bone)) {
+        canvas.drawRRect(shape.shift(offset), paint);
       }
-      _drawBoneShape(canvas, offset + bone.offset, bone, paint);
+    } else {
+      // Transform the shape and not the canvas, which would also move the
+      // gradient.
+      final path = Path();
+      _shapesOf(bone).forEach(path.addRRect);
+      canvas.drawPath(path.transform(transform.storage).shift(offset), paint);
     }
+    if (clip != null) canvas.restore();
   }
 
-  /// Single dispatch helper that draws any bone shape at [offset]. The
-  /// caller supplies the prepared [Paint] (fill or stroke).
-  void _drawBoneShape(Canvas canvas, Offset offset, Bone bone, Paint paint) {
+  Iterable<RRect> _shapesOf(Bone bone) {
+    // Keeps outlines inside the bone.
+    final rect = bone.rect.deflate((bone.strokeWidth ?? 0) / 2);
     switch (bone.type) {
-      case BoneType.text:
-        _paintTextBone(canvas, offset, bone, paint);
-        break;
       case BoneType.circle:
-        // Insetting by half the stroke width keeps stroked circles inside
-        // the bone bounds (default Paint style centres the stroke on the
-        // path, which would otherwise paint outside the radio's box).
-        final stroke = bone.strokeWidth ?? 0;
-        final r = (bone.size.shortestSide - stroke) / 2;
-        canvas.drawCircle(
-          offset + Offset(bone.size.width / 2, bone.size.height / 2),
-          r,
-          paint,
-        );
-        break;
+        final radius = rect.shortestSide / 2;
+        return [
+          RRect.fromRectAndRadius(
+            Rect.fromCircle(center: rect.center, radius: radius),
+            Radius.circular(radius),
+          ),
+        ];
+      case BoneType.text:
+        return [
+          for (final line in bone.lineRects ?? [Offset.zero & rect.size])
+            bone.borderRadius.toRRect(line.shift(rect.topLeft)),
+        ];
       case BoneType.roundedRect:
-        final stroke = bone.strokeWidth ?? 0;
-        final rect = (offset & bone.size).deflate(stroke / 2);
-        canvas.drawRRect(
-          RRect.fromRectAndRadius(rect, Radius.circular(bone.cornerRadius)),
-          paint,
-        );
-        break;
-      case BoneType.rect:
-        canvas.drawRect(offset & bone.size, paint);
-        break;
+        return [bone.borderRadius.toRRect(rect)];
     }
   }
 
-  void _paintTextBone(Canvas canvas, Offset offset, Bone bone, Paint paint) {
-    final lines = bone.lineRects;
-    if (lines != null && lines.isNotEmpty) {
-      for (final line in lines) {
-        final rect = Rect.fromLTWH(
-          offset.dx + line.left,
-          offset.dy + line.top,
-          line.width,
-          line.height,
-        );
-        canvas.drawRRect(
-          RRect.fromRectAndRadius(rect, const Radius.circular(4)),
-          paint,
-        );
-      }
-      return;
-    }
-    canvas.drawRRect(
-      RRect.fromRectAndRadius(offset & bone.size, const Radius.circular(4)),
-      paint,
-    );
-  }
+  /// Paints each `SkeletonIgnore` with the clip, opacity and transform its
+  /// ancestors would have given it.
+  void _paintIgnored(PaintingContext context, Offset offset) {
+    for (final region in _ignored) {
+      final child = region.box.child;
+      if (!region.box.attached || child == null) continue;
 
-  // ---- shimmer ----
-
-  void _paintShimmer(PaintingContext context, Offset offset) {
-    // Only the shimmer style draws a moving highlight overlay. The other
-    // styles convey motion via alpha modulation in _paintBones, so the
-    // gradient pass would just stack a redundant sweep on top.
-    if (_style != MirrorSkeletonStyle.shimmer) return;
-
-    final controller = _shimmerController;
-    if (controller == null || _bones.isEmpty) return;
-
-    final isHorizontal =
-        _shimmerDirection == ShimmerDirection.leftToRight ||
-        _shimmerDirection == ShimmerDirection.rightToLeft;
-    final reversed =
-        _shimmerDirection == ShimmerDirection.rightToLeft ||
-        _shimmerDirection == ShimmerDirection.bottomToTop;
-
-    final t = reversed ? 1.0 - controller.value : controller.value;
-    final axisLength = isHorizontal ? size.width : size.height;
-    // Auto-scale band so the highlight feels right on phones AND tablets.
-    // Pure constant 140 looked tiny on wide layouts and oversized on a
-    // standalone 80px skeleton.
-    final shimmerBand = (axisLength * 0.3).clamp(80.0, 240.0);
-    final shimmerCenter = axisLength * t;
-    final shimmerLow = shimmerCenter - shimmerBand / 2;
-    final shimmerHigh = shimmerCenter + shimmerBand / 2;
-
-    final highlight = _highlightColor;
-    final intensity = _highlightIntensity;
-    final gradient = LinearGradient(
-      begin: isHorizontal ? Alignment.centerLeft : Alignment.topCenter,
-      end: isHorizontal ? Alignment.centerRight : Alignment.bottomCenter,
-      colors: [
-        highlight.withValues(alpha: 0.0),
-        highlight.withValues(alpha: intensity),
-        highlight.withValues(alpha: 0.0),
-      ],
-      stops: const [0.0, 0.5, 1.0],
-    );
-
-    for (final bone in _bones) {
-      // Rotated/scaled bones live in a tilted coordinate system; the
-      // axis-aligned shimmer sweep would land in the wrong place. Their
-      // shapes still paint correctly via the transformed-bone path in
-      // _paintBones — we just skip the highlight overlay here.
-      if (bone.transform != null) continue;
-
-      final boneOffset = offset + bone.offset;
-      final boneRect = boneOffset & bone.size;
-
-      // Skip bones the shimmer band hasn't reached along the active axis.
-      final boneLow = isHorizontal ? bone.offset.dx : bone.offset.dy;
-      final boneHigh = isHorizontal
-          ? bone.offset.dx + bone.size.width
-          : bone.offset.dy + bone.size.height;
-      if (shimmerHigh <= boneLow || shimmerLow >= boneHigh) continue;
-
-      final shaderRect = isHorizontal
-          ? Rect.fromLTWH(
-              offset.dx + shimmerLow,
-              boneRect.top,
-              shimmerBand,
-              boneRect.height.clamp(1.0, double.infinity),
-            )
-          : Rect.fromLTWH(
-              boneRect.left,
-              offset.dy + shimmerLow,
-              boneRect.width.clamp(1.0, double.infinity),
-              shimmerBand,
-            );
-      final shimmerPaint = Paint()..shader = gradient.createShader(shaderRect);
-      if (bone.strokeWidth != null) {
-        shimmerPaint
-          ..style = PaintingStyle.stroke
-          ..strokeWidth = bone.strokeWidth!;
-      }
-
-      final stroke = bone.strokeWidth ?? 0;
-      switch (bone.type) {
-        case BoneType.circle:
-          final r = (bone.size.shortestSide - stroke) / 2;
-          context.canvas.drawCircle(
-            boneOffset + Offset(bone.size.width / 2, bone.size.height / 2),
-            r,
-            shimmerPaint,
+      void paintContent(PaintingContext context, Offset offset) {
+        final translation = MatrixUtils.getAsTranslation(region.transform);
+        if (translation != null) {
+          context.paintChild(child, offset + translation);
+        } else {
+          context.pushTransform(
+            true,
+            offset,
+            region.transform,
+            (context, offset) => context.paintChild(child, offset),
           );
-          break;
-        case BoneType.roundedRect:
-          context.canvas.drawRRect(
-            RRect.fromRectAndRadius(
-              boneRect.deflate(stroke / 2),
-              Radius.circular(bone.cornerRadius),
-            ),
-            shimmerPaint,
-          );
-          break;
-        case BoneType.text:
-          final lines = bone.lineRects;
-          if (lines != null && lines.isNotEmpty) {
-            for (final line in lines) {
-              final rect = Rect.fromLTWH(
-                boneOffset.dx + line.left,
-                boneOffset.dy + line.top,
-                line.width,
-                line.height,
-              );
-              context.canvas.drawRRect(
-                RRect.fromRectAndRadius(rect, const Radius.circular(4)),
-                shimmerPaint,
-              );
-            }
-          } else {
-            context.canvas.drawRect(boneRect, shimmerPaint);
-          }
-          break;
-        case BoneType.rect:
-          context.canvas.drawRect(boneRect, shimmerPaint);
-          break;
+        }
       }
-    }
-  }
 
-  // ---- ignored subtrees ----
+      void paintFaded(PaintingContext context, Offset offset) {
+        if (region.opacity >= 1) {
+          paintContent(context, offset);
+        } else {
+          context.pushOpacity(
+            offset,
+            (255 * region.opacity).round(),
+            paintContent,
+          );
+        }
+      }
 
-  void _paintIgnoredSubtrees(PaintingContext context, Offset offset) {
-    for (final ignored in _ignoredRegions) {
-      // The ignored region's render object can be detached if its widget
-      // was rebuilt out of the tree between detection and paint — guard
-      // against painting a stale child.
-      if (!ignored.renderObject.attached) continue;
-      context.paintChild(ignored.renderObject, offset + ignored.offset);
+      final clip = region.clip;
+      if (clip == null) {
+        paintFaded(context, offset);
+      } else {
+        context.pushClipRect(true, offset, clip, paintFaded);
+      }
     }
   }
 }

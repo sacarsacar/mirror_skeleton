@@ -1,8 +1,18 @@
+import 'dart:async';
 import 'dart:collection';
+import 'dart:math' as math;
+import 'dart:ui' as ui;
 
-import 'package:flutter/material.dart';
+import 'package:cupertino_ui/cupertino_ui.dart' as cui;
+// Apps and packages that haven't moved to material_ui yet still use these.
+// ignore: deprecated_member_use
+import 'package:flutter/cupertino.dart' as c;
+// ignore: deprecated_member_use
+import 'package:flutter/material.dart' as m;
 import 'package:flutter/rendering.dart';
 import 'package:flutter/scheduler.dart';
+import 'package:flutter/widgets.dart';
+import 'package:material_ui/material_ui.dart' as mui;
 
 import 'bones.dart';
 
@@ -10,402 +20,551 @@ export 'bones.dart';
 
 part 'bone_detection.dart';
 part 'bone_painting.dart';
+part 'frame_health.dart';
 
-class _CustomTickerProvider extends TickerProvider {
+/// A bone whose shape is given instead of detected.
+typedef SkeletonShape = ({bool circle, BorderRadiusGeometry radius});
+
+/// Everything about a skeleton except whether it is loading, with the theme
+/// and the defaults already applied.
+@immutable
+class SkeletonConfig {
+  const SkeletonConfig({
+    required this.color,
+    required this.highlightColor,
+    required this.highlightIntensity,
+    required this.duration,
+    required this.transitionDuration,
+    required this.showAfter,
+    required this.minimumVisible,
+    required this.direction,
+    required this.style,
+    required this.adaptiveSpeed,
+    required this.animationsEnabled,
+    required this.allowScrolling,
+    required this.textHeightFactor,
+    required this.semanticsLabel,
+    required this.textDirection,
+    required this.screenSize,
+    required this.fill,
+  });
+
+  final Color color;
+  final Color highlightColor;
+  final double highlightIntensity;
+  final Duration duration;
+  final Duration transitionDuration;
+  final Duration showAfter;
+  final Duration minimumVisible;
+  final ShimmerDirection direction;
+  final MirrorSkeletonStyle style;
+  final bool adaptiveSpeed;
+  final bool animationsEnabled;
+  final bool allowScrolling;
+  final double textHeightFactor;
+  final String? semanticsLabel;
+  final TextDirection textDirection;
+  final Size screenSize;
+
+  /// Set by `MirrorSkeleton.fill`: one bone of this shape, no child.
+  final SkeletonShape? fill;
+
+  Object get _props => (
+    color,
+    highlightColor,
+    highlightIntensity,
+    duration,
+    transitionDuration,
+    showAfter,
+    minimumVisible,
+    direction,
+    style,
+    adaptiveSpeed,
+    animationsEnabled,
+    allowScrolling,
+    textHeightFactor,
+    semanticsLabel,
+    textDirection,
+    screenSize,
+    fill,
+  );
+
   @override
-  Ticker createTicker(TickerCallback onTick) => Ticker(onTick);
+  bool operator ==(Object other) =>
+      other is SkeletonConfig && other._props == _props;
+
+  @override
+  int get hashCode => _props.hashCode;
 }
 
-/// Render object for [SkeletonIgnore]. Used as a sentinel during render-tree
-/// traversal: when [RenderMirrorSkeleton] sees this in the descendant chain,
-/// it preserves the subtree instead of replacing it with a bone.
+/// Render object of `SkeletonIgnore`: painted for real while loading.
 class RenderSkeletonIgnore extends RenderProxyBox {
-  RenderSkeletonIgnore({RenderBox? child}) : super(child);
+  /// The skeleton paints the content itself during the crossfade. Without
+  /// this, translucent content would be painted twice.
+  bool _paintedBySkeleton = false;
+
+  @override
+  void paint(PaintingContext context, Offset offset) {
+    if (!_paintedBySkeleton) super.paint(context, offset);
+  }
 }
 
-/// Render object that walks its child subtree and paints an auto-generated
-/// shimmering skeleton in place of the real content while [isLoading] is true.
-class RenderMirrorSkeleton extends RenderProxyBox {
-  bool _isLoading;
-  Color _shimmerColor;
-  Duration _shimmerDuration;
-  Duration _transitionDuration;
-  bool _adaptiveSpeed;
-  bool _animationsEnabled;
-  Color _highlightColor;
-  double _highlightIntensity;
-  ShimmerDirection _shimmerDirection;
-  MirrorSkeletonStyle _style;
+/// Render object of `SkeletonOmit`: no bones in here.
+class RenderSkeletonOmit extends RenderProxyBox {}
+
+/// Render object of `SkeletonUnite`: one bone for the whole subtree.
+class RenderSkeletonUnite extends RenderProxyBox {
+  RenderSkeletonUnite(this._shape);
+
+  SkeletonShape get shape => _shape;
+  SkeletonShape _shape;
+  set shape(SkeletonShape value) {
+    if (_shape == value) return;
+    _shape = value;
+    // While loading this isn't painted, so only a layout reaches the skeleton.
+    markNeedsLayout();
+  }
+}
+
+/// Paints an auto-generated skeleton in place of a subtree while loading.
+/// Shared by the box and the sliver version.
+mixin RenderSkeletonMixin on RenderObject {
+  /// How often to look for changes that didn't cause a layout up here.
+  static const _checkInterval = Duration(milliseconds: 100);
+
+  /// The widget's element, so detection can see widgets and not only render
+  /// objects.
+  Element? ownerElement;
 
   final List<Bone> _bones = [];
-  final List<_IgnoredRegion> _ignoredRegions = [];
-  final Map<RenderObject, _DescFlags> _descCache = {};
-  final Map<RenderObject, _WidgetKind> _kindMap = {};
-  Element? _ownerElement;
-  bool _bonesDetected = false;
+  final List<_IgnoredRegion> _ignored = [];
+  final List<ScrollPosition> _scrollPositions = [];
+  final List<RenderBox> _scrollListeners = [];
 
-  AnimationController? _shimmerController;
+  // Only filled while detecting.
+  final Map<RenderObject, _WidgetKind> _kinds = {};
+  final Map<RenderObject, Color> _colors = {};
+  final Set<RenderObject> _hidden = {};
+  final Set<RenderObject> _scrollChrome = {};
+
+  /// What the current bones were made from. Null means detect again.
+  int? _fingerprint;
+
+  /// The content may have changed: compare fingerprints at the next paint.
+  bool _checkContent = true;
+  bool _watching = false;
+  Duration _lastCheck = Duration.zero;
+
+  Ticker? _ticker;
+  Duration _now = Duration.zero;
+  bool _countsFrames = false;
   AnimationController? _fadeController;
-  _CustomTickerProvider? _tickerProvider;
 
-  /// Multiplier applied to [_shimmerDuration] when adaptive slow mode kicks
-  /// in (frame timings exceed the threshold).
-  static const double _slowFactor = 1.6;
-  static const int _frameSampleWindow = 30;
-  bool _adaptiveSlow = false;
-  final Queue<double> _frameSamples = Queue<double>();
-  TimingsCallback? _timingsCallback;
+  /// Whether the skeleton stands in for the child. Outlasts [isLoading] by up
+  /// to [SkeletonConfig.minimumVisible].
+  bool _active = false;
 
-  RenderMirrorSkeleton({
-    required bool isLoading,
-    required Color shimmerColor,
-    required Duration shimmerDuration,
-    required Duration transitionDuration,
-    required Color highlightColor,
-    required double highlightIntensity,
-    required ShimmerDirection shimmerDirection,
-    required MirrorSkeletonStyle style,
-    bool adaptiveSpeed = true,
-    bool animationsEnabled = true,
-  }) : _isLoading = isLoading,
-       _shimmerColor = shimmerColor,
-       _shimmerDuration = shimmerDuration,
-       _transitionDuration = transitionDuration,
-       _adaptiveSpeed = adaptiveSpeed,
-       _animationsEnabled = animationsEnabled,
-       _highlightColor = highlightColor,
-       _highlightIntensity = highlightIntensity,
-       _shimmerDirection = shimmerDirection,
-       _style = style;
+  /// Whether [SkeletonConfig.showAfter] has passed, so bones are painted.
+  bool _revealed = false;
+  Timer? _showTimer;
+  Timer? _holdTimer;
 
-  /// Called by [_MirrorSkeletonElement] on mount/unmount so the render
-  /// object can walk descendant widgets when detection runs. Without this,
-  /// modern Flutter form controls (Switch / Checkbox / Radio) — all of
-  /// which share a generic `RenderCustomPaint` — would be indistinguishable
-  /// from each other or from a custom-painted graph.
-  void attachOwnerElement(Element? element) {
-    _ownerElement = element;
+  late SkeletonConfig _config;
+  SkeletonConfig get config => _config;
+  set config(SkeletonConfig value) {
+    if (value == _config) return;
+    final old = _config;
+    _config = value;
+    if (old.textHeightFactor != value.textHeightFactor ||
+        old.textDirection != value.textDirection ||
+        old.fill != value.fill) {
+      _invalidate();
+    }
+    _syncTicker();
+    markNeedsPaint();
+    markNeedsSemanticsUpdate();
   }
 
-  Duration get _effectiveDuration {
-    if (!_adaptiveSlow) return _shimmerDuration;
-    final ms = (_shimmerDuration.inMilliseconds * _slowFactor).round();
-    return Duration(milliseconds: ms);
+  late bool _isLoading;
+  bool get isLoading => _isLoading;
+  set isLoading(bool value) {
+    if (_isLoading == value) return;
+    _isLoading = value;
+    if (!attached) return;
+    if (value) {
+      if (!_active) _enter();
+    } else if (_holdTimer == null) {
+      _leave();
+    }
   }
 
-  /// Bones detected during the most recent paint pass. Exposed for tests
-  /// that need to assert on the generated skeleton structure.
+  /// Bones from the most recent paint.
   @visibleForTesting
   List<Bone> get bones => List.unmodifiable(_bones);
 
-  /// Current opacity of the skeleton overlay, where `1.0` means fully
-  /// loading and `0.0` means fully transitioned to the real content.
-  /// Exposed for tests verifying the crossfade animation.
+  /// Opacity of the skeleton: 1 while loading, 0 once the content has taken
+  /// over.
   @visibleForTesting
-  double get fadeValue => _fadeController?.value ?? (_isLoading ? 1.0 : 0.0);
+  double get fadeValue => _fadeController?.value ?? (_active ? 1 : 0);
+
+  /// Called when the widget was updated or laid out.
+  void contentMayHaveChanged() {
+    _checkContent = true;
+    if (fadeValue > 0) markNeedsPaint();
+  }
+
+  // A shimmer tick must not repaint the neighbours, and the crossfade's
+  // opacity layer has to stay inside the clips around it.
+  @override
+  bool get isRepaintBoundary => true;
+
+  // ---- lifecycle ----
 
   @override
   void attach(covariant PipelineOwner owner) {
     super.attach(owner);
-    _tickerProvider = _CustomTickerProvider();
-    _shimmerController = AnimationController(
-      duration: _effectiveDuration,
-      vsync: _tickerProvider!,
-    )..addListener(markNeedsPaint);
-    _fadeController =
-        AnimationController(
-            duration: _transitionDuration,
-            vsync: _tickerProvider!,
-            value: _isLoading ? 1.0 : 0.0,
-          )
-          ..addListener(markNeedsPaint)
-          ..addStatusListener(_onFadeStatusChange);
-    if (_isLoading && _animationsEnabled) {
-      _shimmerController!.repeat();
-      _registerTimingsCallback();
+    _ticker = Ticker(_onTick);
+    _fadeController = AnimationController(vsync: const _TickerProvider())
+      ..addListener(markNeedsPaint)
+      ..addStatusListener((status) {
+        if (status.isDismissed && !_active) _finish();
+      });
+    if (_isLoading) {
+      _enter();
+    } else {
+      _active = _revealed = false;
     }
   }
 
   @override
   void detach() {
-    _unregisterTimingsCallback();
-    _shimmerController?.dispose();
+    _showTimer?.cancel();
+    _holdTimer?.cancel();
+    _showTimer = _holdTimer = null;
+    _setCountsFrames(false);
+    _ticker?.dispose();
     _fadeController?.dispose();
-    _shimmerController = null;
+    _ticker = null;
     _fadeController = null;
-    _tickerProvider = null;
-    _bones.clear();
-    _ignoredRegions.clear();
-    _descCache.clear();
-    _frameSamples.clear();
+    _repaintIgnored();
+    _clearBones();
     super.detach();
   }
 
-  void _onFadeStatusChange(AnimationStatus status) {
-    // Once the fade-out finishes, stop the shimmer ticker, drop the
-    // adaptive-speed observer, AND release bone state so we don't hold
-    // references to descendant render objects when no skeleton is visible.
-    if (status == AnimationStatus.dismissed && !_isLoading) {
-      _shimmerController?.stop();
-      _unregisterTimingsCallback();
-      _bones.clear();
-      _ignoredRegions.clear();
-      _descCache.clear();
-      _bonesDetected = false;
-    }
-  }
-
-  @override
-  void performLayout() {
-    final oldSize = hasSize ? size : null;
-    super.performLayout();
-    // Only invalidate the bone cache when our footprint actually changed
-    // (window resize, orientation change, parent layout shift). Re-walking
-    // a deep render tree on every layout pass is wasted work when the
-    // skeleton is already accurate.
-    if (oldSize != size) {
-      _bonesDetected = false;
-    }
-  }
-
-  // ---- adaptive speed ----
-
-  void _registerTimingsCallback() {
-    if (!_adaptiveSpeed || _timingsCallback != null) return;
-    _timingsCallback = _onFrameTimings;
-    SchedulerBinding.instance.addTimingsCallback(_timingsCallback!);
-  }
-
-  void _unregisterTimingsCallback() {
-    if (_timingsCallback != null) {
-      SchedulerBinding.instance.removeTimingsCallback(_timingsCallback!);
-      _timingsCallback = null;
-    }
-  }
-
-  void _onFrameTimings(List<FrameTiming> timings) {
-    for (final t in timings) {
-      _frameSamples.add(t.totalSpan.inMicroseconds / 1000.0);
-      if (_frameSamples.length > _frameSampleWindow) {
-        _frameSamples.removeFirst();
-      }
-    }
-    if (_frameSamples.length < 20) return;
-    final avg = _frameSamples.reduce((a, b) => a + b) / _frameSamples.length;
-    // 60Hz target ≈ 16.67ms/frame.
-    if (avg > 22 && !_adaptiveSlow) {
-      _adaptiveSlow = true;
-      _applyShimmerDuration();
-    } else if (avg < 14 && _adaptiveSlow) {
-      _adaptiveSlow = false;
-      _applyShimmerDuration();
-    }
-  }
-
-  void _applyShimmerDuration() {
-    final controller = _shimmerController;
-    if (controller == null) return;
-    controller.duration = _effectiveDuration;
-    if (controller.isAnimating) {
-      controller.stop();
-      controller.repeat();
-    }
-  }
-
-  // ---- setters ----
-
-  set isLoading(bool value) {
-    if (_isLoading == value) return;
-    _isLoading = value;
-    _bonesDetected = false;
-    if (_isLoading) {
-      // Snap fully visible — no fade-in for entering loading state.
-      _fadeController?.value = 1.0;
-      if (_animationsEnabled) {
-        _shimmerController?.repeat();
-        _registerTimingsCallback();
-      }
+  void _enter() {
+    _active = true;
+    _fadeController!.value = 1;
+    _invalidate();
+    _watch();
+    if (_revealed || _config.showAfter == Duration.zero) {
+      _reveal();
     } else {
-      // Fade out smoothly. Shimmer keeps animating until fade completes
-      // (handled in _onFadeStatusChange).
-      if (_transitionDuration == Duration.zero) {
-        _fadeController?.value = 0.0;
-      } else {
-        _fadeController?.animateBack(0.0, duration: _transitionDuration);
-      }
+      _showTimer = Timer(_config.showAfter, _reveal);
     }
-    markNeedsPaint();
-    // Make absorbed-state hit testing and "Loading" semantics flip too.
     markNeedsSemanticsUpdate();
   }
 
-  set shimmerColor(Color value) {
-    if (_shimmerColor == value) return;
-    _shimmerColor = value;
+  void _reveal() {
+    _showTimer = null;
+    _revealed = true;
+    if (_config.minimumVisible > Duration.zero) {
+      _holdTimer = Timer(_config.minimumVisible, () {
+        _holdTimer = null;
+        if (!_isLoading) _leave();
+      });
+    }
+    _syncTicker();
     markNeedsPaint();
   }
 
-  set shimmerDuration(Duration value) {
-    if (_shimmerDuration == value) return;
-    _shimmerDuration = value;
-    _applyShimmerDuration();
+  void _leave() {
+    _showTimer?.cancel();
+    _showTimer = null;
+    _active = false;
+    _invalidate();
+    if (_revealed &&
+        _config.animationsEnabled &&
+        _config.transitionDuration > Duration.zero) {
+      _repaintIgnored();
+      _fadeController!.animateBack(0, duration: _config.transitionDuration);
+    } else {
+      _fadeController!.value = 0;
+      _finish();
+    }
+    markNeedsSemanticsUpdate();
   }
 
-  set transitionDuration(Duration value) {
-    if (_transitionDuration == value) return;
-    _transitionDuration = value;
-    _fadeController?.duration = value;
+  /// The content has taken over: stop ticking and let go of its render objects.
+  void _finish() {
+    _revealed = false;
+    _syncTicker();
+    _repaintIgnored();
+    _clearBones();
+    markNeedsPaint();
   }
 
-  set adaptiveSpeed(bool value) {
-    if (_adaptiveSpeed == value) return;
-    _adaptiveSpeed = value;
-    if (_isLoading && _adaptiveSpeed && _animationsEnabled) {
-      _registerTimingsCallback();
-    } else if (!_adaptiveSpeed) {
-      _unregisterTimingsCallback();
-      _adaptiveSlow = false;
-      _applyShimmerDuration();
+  /// Parts of the content that repaint on their own may hold a picture from
+  /// the crossfade, when the skeleton was painting the ignored regions.
+  void _repaintIgnored() {
+    for (final region in _ignored) {
+      if (region.box.attached) region.box.markNeedsPaint();
     }
   }
 
-  set highlightColor(Color value) {
-    if (_highlightColor == value) return;
-    _highlightColor = value;
-    markNeedsPaint();
-  }
-
-  set highlightIntensity(double value) {
-    if (_highlightIntensity == value) return;
-    _highlightIntensity = value;
-    markNeedsPaint();
-  }
-
-  set shimmerDirection(ShimmerDirection value) {
-    if (_shimmerDirection == value) return;
-    _shimmerDirection = value;
-    markNeedsPaint();
-  }
-
-  set style(MirrorSkeletonStyle value) {
-    if (_style == value) return;
-    _style = value;
-    markNeedsPaint();
-  }
-
-  set animationsEnabled(bool value) {
-    if (_animationsEnabled == value) return;
-    _animationsEnabled = value;
-    if (!_animationsEnabled) {
-      _shimmerController?.stop();
-      _unregisterTimingsCallback();
-      markNeedsPaint();
-    } else if (_isLoading) {
-      _shimmerController?.repeat();
-      if (_adaptiveSpeed) _registerTimingsCallback();
+  void _clearBones() {
+    _bones.clear();
+    _ignored.clear();
+    for (final position in _scrollPositions) {
+      position.removeListener(_invalidate);
     }
+    _scrollPositions.clear();
+    _scrollListeners.clear();
+    _fingerprint = null;
+    _checkContent = true;
+  }
+
+  // ---- animation ----
+
+  void _syncTicker() {
+    final ticker = _ticker;
+    if (ticker == null) return;
+    final run = _revealed && fadeValue > 0 && _config.animationsEnabled;
+    if (run && !ticker.isActive) ticker.start();
+    if (!run && ticker.isActive) ticker.stop();
+    _setCountsFrames(run && _config.adaptiveSpeed);
+  }
+
+  void _setCountsFrames(bool value) {
+    if (_countsFrames == value) return;
+    _countsFrames = value;
+    value ? _frameHealth.addUser() : _frameHealth.removeUser();
+  }
+
+  void _onTick(Duration _) {
+    _now = SchedulerBinding.instance.currentFrameTimeStamp;
+    markNeedsPaint();
+  }
+
+  /// Position in the current sweep, 0 to 1. Taken from the frame's timestamp,
+  /// so every skeleton on the screen is at the same point.
+  double get _phase {
+    var period = _config.duration.inMicroseconds;
+    if (_config.adaptiveSpeed && _frameHealth.slow) {
+      period = (period * _FrameHealth.slowFactor).round();
+    }
+    return period <= 0 ? 0 : (_now.inMicroseconds % period) / period;
+  }
+
+  // ---- keeping the bones current ----
+
+  void _invalidate() {
+    _fingerprint = null;
+    _checkContent = true;
+    markNeedsPaint();
+  }
+
+  /// A descendant that changes on its own doesn't tell us: layout stops at
+  /// the nearest relayout boundary, and paint isn't reported because the
+  /// content isn't painted. So compare fingerprints after frames, at most
+  /// every [_checkInterval] while the shimmer is producing frames anyway.
+  ///
+  /// A post-frame callback doesn't schedule frames, so a still skeleton costs
+  /// nothing.
+  void _watch() {
+    if (_watching) return;
+    _watching = true;
+    SchedulerBinding.instance.addPostFrameCallback((now) {
+      _watching = false;
+      if (!attached || !_active) return;
+      final due = (now - _lastCheck).abs() >= _checkInterval;
+      if (_fingerprint != null && (due || !_ticker!.isActive)) {
+        _lastCheck = now;
+        if (_fingerprintOf(this) != _fingerprint) _invalidate();
+      }
+      _watch();
+    });
   }
 
   // ---- paint ----
 
   @override
   void paint(PaintingContext context, Offset offset) {
-    final fade = _fadeController?.value ?? (_isLoading ? 1.0 : 0.0);
-
-    // Fully loaded → just paint real content.
+    final fade = fadeValue;
     if (fade <= 0) {
       super.paint(context, offset);
       return;
     }
 
-    if (!_bonesDetected) {
-      _bones.clear();
-      _ignoredRegions.clear();
-      _descCache.clear();
-      _kindMap.clear();
-      if (child != null) {
-        // 1. Walk the element tree once to identify form controls / icons /
-        //    progress indicators by widget identity (modern Flutter renders
-        //    these all through generic RenderCustomPaint, so render-object
-        //    type alone can't distinguish them).
-        _populateKindMap();
-        // 2. Single bottom-up pass populates the "has bone descendant" cache.
-        //    Combined with the top-down detection walk this keeps detection
-        //    strictly O(N) on tree size — the previous repeated subtree
-        //    queries from each leaf candidate were O(N²).
-        _populateContentCache(child!);
-        // 3. Top-down emit bones.
-        _detectBones(child!);
-        // Free RenderObject references once detection is done. The maps
-        // are rebuilt next time _bonesDetected flips.
-        _descCache.clear();
-        _kindMap.clear();
+    if (_checkContent) {
+      final fingerprint = _fingerprintOf(this);
+      if (fingerprint != _fingerprint) _detectAll();
+      _fingerprint = fingerprint;
+      _checkContent = false;
+    }
+
+    if (fade < 1) {
+      // Real content underneath, skeleton fading out on top.
+      for (final region in _ignored) {
+        region.box._paintedBySkeleton = true;
       }
-      _bonesDetected = true;
-    }
-
-    // Mid-fade → real content underneath, skeleton on top with alpha.
-    if (fade < 1.0) {
       super.paint(context, offset);
-      context.pushOpacity(offset, (255 * fade).round(), (
-        innerCtx,
-        innerOffset,
-      ) {
-        _paintBones(innerCtx, innerOffset);
-        _paintShimmer(innerCtx, innerOffset);
-      });
-      _paintIgnoredSubtrees(context, offset);
-      return;
+      for (final region in _ignored) {
+        region.box._paintedBySkeleton = false;
+      }
+      context.pushOpacity(
+        offset,
+        (255 * fade).round(),
+        (context, offset) => _paintBones(context.canvas, offset),
+      );
+    } else if (_revealed) {
+      _paintBones(context.canvas, offset);
     }
-
-    // Fully loading → skeleton only.
-    _paintBones(context, offset);
-    _paintShimmer(context, offset);
-    _paintIgnoredSubtrees(context, offset);
+    _paintIgnored(context, offset);
   }
 
-  // ---- interaction & semantics blocking while loading ----
+  // ---- interaction and semantics while loading ----
 
-  @override
-  bool hitTestSelf(Offset position) => _isLoading;
-
-  @override
-  bool hitTestChildren(BoxHitTestResult result, {required Offset position}) {
-    if (_isLoading) {
-      // Allow taps to flow into SkeletonIgnore subtrees so brand elements
-      // remain interactive, but block everything else.
-      for (final ignored in _ignoredRegions) {
-        if (!ignored.renderObject.attached) continue;
-        final localPosition = position - ignored.offset;
-        if (ignored.renderObject.size.contains(localPosition)) {
-          if (ignored.renderObject.hitTest(result, position: localPosition)) {
-            return true;
-          }
-        }
-      }
-      return false;
+  /// Lets a tap at [position] through to a `SkeletonIgnore`, and a drag
+  /// through to the scroll views. Everything else is blocked.
+  bool _hitTestWhileLoading(BoxHitTestResult result, Offset position) {
+    for (final region in _ignored.reversed) {
+      if (!region.box.attached) continue;
+      if (region.clip != null && !region.clip!.contains(position)) continue;
+      final hit = result.addWithPaintTransform(
+        transform: region.box.getTransformTo(this),
+        position: position,
+        hitTest: (result, position) =>
+            region.box.hitTest(result, position: position),
+      );
+      if (hit) return true;
     }
-    return super.hitTestChildren(result, position: position);
+    if (_config.allowScrolling) {
+      // Innermost first, like a normal hit test.
+      for (final box in _scrollListeners.reversed) {
+        if (!box.attached) continue;
+        result.addWithPaintTransform(
+          transform: box.getTransformTo(this),
+          position: position,
+          hitTest: (result, position) {
+            if (box.size.contains(position)) {
+              result.add(BoxHitTestEntry(box, position));
+            }
+            return false;
+          },
+        );
+      }
+    }
+    return false;
   }
 
   @override
   void visitChildrenForSemantics(RenderObjectVisitor visitor) {
-    // While loading, don't expose the underlying tree to assistive
-    // technologies. Screen readers should announce a single "Loading" state
-    // instead of reading placeholder text.
-    if (_isLoading) return;
-    super.visitChildrenForSemantics(visitor);
+    // Placeholder data means nothing to a screen reader.
+    if (!_active) super.visitChildrenForSemantics(visitor);
   }
 
   @override
   void describeSemanticsConfiguration(SemanticsConfiguration config) {
     super.describeSemanticsConfiguration(config);
-    if (_isLoading) {
+    final label = _config.semanticsLabel;
+    if (_active && label != null) {
       config
         ..isSemanticBoundary = true
-        ..label = 'Loading'
-        ..textDirection = TextDirection.ltr
+        ..label = label
+        ..textDirection = _config.textDirection
         ..liveRegion = true;
     }
+  }
+}
+
+/// Render object of `MirrorSkeleton`.
+class RenderMirrorSkeleton extends RenderProxyBox with RenderSkeletonMixin {
+  RenderMirrorSkeleton({
+    required bool isLoading,
+    required SkeletonConfig config,
+  }) {
+    _isLoading = isLoading;
+    _config = config;
+  }
+
+  @override
+  Size computeSizeForNoChild(BoxConstraints constraints) {
+    if (_config.fill == null) return super.computeSizeForNoChild(constraints);
+    return Size(
+      constraints.hasBoundedWidth ? constraints.maxWidth : constraints.minWidth,
+      constraints.hasBoundedHeight
+          ? constraints.maxHeight
+          : constraints.minHeight,
+    );
+  }
+
+  @override
+  void performLayout() {
+    super.performLayout();
+    _checkContent = true;
+  }
+
+  @override
+  bool hitTestSelf(Offset position) => _active;
+
+  @override
+  bool hitTestChildren(BoxHitTestResult result, {required Offset position}) {
+    if (_active) return _hitTestWhileLoading(result, position);
+    return super.hitTestChildren(result, position: position);
+  }
+}
+
+/// Render object of `SliverMirrorSkeleton`.
+class RenderSliverMirrorSkeleton extends RenderProxySliver
+    with RenderSkeletonMixin {
+  RenderSliverMirrorSkeleton({
+    required bool isLoading,
+    required SkeletonConfig config,
+  }) {
+    _isLoading = isLoading;
+    _config = config;
+  }
+
+  @override
+  void performLayout() {
+    super.performLayout();
+    // Bones move with the scroll offset, which the fingerprint doesn't hold.
+    _fingerprint = null;
+    _checkContent = true;
+  }
+
+  @override
+  bool hitTestSelf({
+    required double mainAxisPosition,
+    required double crossAxisPosition,
+  }) => _active;
+
+  @override
+  bool hitTestChildren(
+    SliverHitTestResult result, {
+    required double mainAxisPosition,
+    required double crossAxisPosition,
+  }) {
+    if (!_active) {
+      return super.hitTestChildren(
+        result,
+        mainAxisPosition: mainAxisPosition,
+        crossAxisPosition: crossAxisPosition,
+      );
+    }
+    final extent = geometry!.paintExtent;
+    final position = switch (applyGrowthDirectionToAxisDirection(
+      constraints.axisDirection,
+      constraints.growthDirection,
+    )) {
+      AxisDirection.down => Offset(crossAxisPosition, mainAxisPosition),
+      AxisDirection.up => Offset(crossAxisPosition, extent - mainAxisPosition),
+      AxisDirection.right => Offset(mainAxisPosition, crossAxisPosition),
+      AxisDirection.left => Offset(
+        extent - mainAxisPosition,
+        crossAxisPosition,
+      ),
+    };
+    return _hitTestWhileLoading(BoxHitTestResult.wrap(result), position);
   }
 }
