@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:mirror_skeleton/mirror_skeleton.dart';
 import '../data/mock_repository.dart';
 import '../models/article.dart';
@@ -45,12 +45,16 @@ class _FeedPageState extends State<FeedPage> {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(title: const Text('Feed')),
-      body: MirrorSkeleton(
-        isLoading: _loading,
-        child: ListView.builder(
-          padding: const EdgeInsets.symmetric(vertical: 8),
-          itemCount: _articles.length,
-          itemBuilder: (_, i) => ArticleTile(article: _articles[i]),
+      body: RefreshIndicator(
+        onRefresh: _load,
+        child: MirrorSkeleton(
+          isLoading: _loading,
+          allowScrolling: true,
+          child: ListView.builder(
+            padding: const EdgeInsets.symmetric(vertical: 8),
+            itemCount: _articles.length,
+            itemBuilder: (_, i) => ArticleTile(article: _articles[i]),
+          ),
         ),
       ),
       floatingActionButton: FloatingActionButton(

@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:mirror_skeleton/mirror_skeleton.dart';
 import '../data/mock_repository.dart';
 import '../models/message.dart';

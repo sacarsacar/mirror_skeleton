@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:mirror_skeleton/mirror_skeleton.dart';
 
 /// Stresses a media player layout: large hero artwork, two text rows
