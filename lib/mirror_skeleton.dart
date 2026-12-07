@@ -101,7 +101,8 @@ class MirrorSkeleton extends SingleChildRenderObjectWidget {
   /// Colour of the moving highlight. Defaults to white.
   final Color? shimmerHighlightColor;
 
-  /// Strength of the highlight, 0 to 1. Defaults to 0.35.
+  /// Strength of the highlight, 0 to 1. Defaults to 0.35, or 0.15 on dark
+  /// bones.
   final double? shimmerHighlightIntensity;
 
   /// Time for one sweep or pulse. Defaults to 1500 ms.
@@ -152,14 +153,19 @@ class MirrorSkeleton extends SingleChildRenderObjectWidget {
     final theme = MirrorSkeletonTheme.maybeOf(context);
     final textDirection = Directionality.maybeOf(context) ?? TextDirection.ltr;
     final fillRadius = _fillRadius;
+    final color =
+        shimmerColor ?? theme?.shimmerColor ?? _colorFromTheme(context);
     return SkeletonConfig(
-      color: shimmerColor ?? theme?.shimmerColor ?? _colorFromTheme(context),
+      color: color,
       highlightColor:
           shimmerHighlightColor ??
           theme?.shimmerHighlightColor ??
           const Color(0xFFFFFFFF),
       highlightIntensity:
-          shimmerHighlightIntensity ?? theme?.shimmerHighlightIntensity ?? 0.35,
+          shimmerHighlightIntensity ??
+          theme?.shimmerHighlightIntensity ??
+          // The same white that is subtle on light bones glares on dark ones.
+          (color.computeLuminance() < 0.2 ? 0.15 : 0.35),
       duration:
           shimmerDuration ??
           theme?.shimmerDuration ??

@@ -177,10 +177,9 @@ extension _BoneDetection on RenderSkeletonMixin {
       case RenderSkeletonOmit():
         return;
       case RenderSkeletonIgnore():
-        if (!ro.size.isEmpty) {
-          _ignored.add(
-            _IgnoredRegion(ro, ro.getTransformTo(this), ctx.clip, ctx.opacity),
-          );
+        final transform = _transformOf(ro);
+        if (!ro.size.isEmpty && transform != null) {
+          _ignored.add(_IgnoredRegion(ro, transform, ctx.clip, ctx.opacity));
         }
         return;
       case RenderSkeletonUnite(:final shape):
@@ -258,17 +257,15 @@ extension _BoneDetection on RenderSkeletonMixin {
       // The approximation leaves out custom clippers.
       localClip = ro.clipper?.getClip(ro.size) ?? localClip;
     }
-    if (localClip == null && opacity == 1) return ctx;
+    final transform = localClip == null ? null : _transformOf(ro);
+    if (transform == null && opacity == 1) return ctx;
 
     Rect? clip = ctx.clip;
     Rect? shapeRect = ctx.shapeRect;
     var shapeRadius = ctx.shapeRadius;
     var shapeIsOval = ctx.shapeIsOval;
-    if (localClip != null) {
-      final rect = MatrixUtils.transformRect(
-        ro.getTransformTo(this),
-        localClip,
-      );
+    if (localClip != null && transform != null) {
+      final rect = MatrixUtils.transformRect(transform, localClip);
       clip = clip == null ? rect : clip.intersect(rect);
       final rounded = switch (ro) {
         RenderClipRRect(:final borderRadius) => (
@@ -302,6 +299,17 @@ extension _BoneDetection on RenderSkeletonMixin {
     final parent = ro.parent;
     return parent is! RenderPhysicalShape &&
         !(parent is RenderClipPath && parent.clipper is ShapeBorderClipper);
+  }
+
+  /// Null when a render object on the way can't say where its child is, which
+  /// happens with cells a table keeps alive. A placeholder shouldn't crash
+  /// the page over that.
+  Matrix4? _transformOf(RenderObject ro) {
+    try {
+      return ro.getTransformTo(this);
+    } catch (_) {
+      return null;
+    }
   }
 
   // ---- surfaces ----
@@ -438,7 +446,8 @@ extension _BoneDetection on RenderSkeletonMixin {
   }) {
     final local = at & (size ?? box.size);
     if (local.isEmpty) return;
-    final matrix = box.getTransformTo(this);
+    final matrix = _transformOf(box);
+    if (matrix == null) return;
     final translation = MatrixUtils.getAsTranslation(matrix);
     final bounds = MatrixUtils.transformRect(matrix, local);
     final clip = ctx.clip;
@@ -489,11 +498,14 @@ extension _BoneDetection on RenderSkeletonMixin {
   }
 
   void _addShape(RenderBox box, _DetectContext ctx, SkeletonShape shape) {
+    final radius = shape.radius.resolve(_config.textDirection);
     _addBone(
       box,
       ctx,
       circle: shape.circle,
-      radius: shape.radius.resolve(_config.textDirection),
+      // Square corners still follow a ClipRRect around them.
+      radius: radius == BorderRadius.zero ? null : radius,
+      softness: 0,
     );
   }
 
@@ -550,19 +562,38 @@ extension _BoneDetection on RenderSkeletonMixin {
       case _WidgetKind.icon:
         _addBone(r, ctx, softness: size.shortestSide / 4);
       case _WidgetKind.radio:
-        _addBone(r, ctx, circle: true, strokeWidth: 2);
+        final ring = _drawnPart(size, const Size(20, 20));
+        _addBone(
+          r,
+          ctx,
+          at: ring.topLeft,
+          size: ring.size,
+          circle: true,
+          strokeWidth: 2,
+        );
       case _WidgetKind.checkbox:
-        _addBone(r, ctx, radius: BorderRadius.circular(3), strokeWidth: 2);
+        final square = _drawnPart(size, const Size(18, 18));
+        _addBone(
+          r,
+          ctx,
+          at: square.topLeft,
+          size: square.size,
+          radius: BorderRadius.circular(3),
+          strokeWidth: 2,
+        );
       case _WidgetKind.textField:
         _addBone(r, ctx, radius: BorderRadius.circular(8));
       case _WidgetKind.switchControl:
-        final inset = (size.height * 0.18).clamp(2.0, 6.0);
-        final thumb = math.max(size.height - inset * 2, 0.0);
+        final track = _drawnPart(size, const Size(52, 32));
+        final thumb = track.height * 0.75;
+        final inset = (track.height - thumb) / 2;
         _addTrackAndThumb(
           r,
           ctx,
-          track: Offset.zero & size,
-          thumb: Offset(size.width - thumb - inset, inset) & Size.square(thumb),
+          track: track,
+          thumb:
+              Offset(track.right - inset - thumb, track.top + inset) &
+              Size.square(thumb),
         );
       case _WidgetKind.slider:
         // The box is much taller than the track it draws.
@@ -588,6 +619,13 @@ extension _BoneDetection on RenderSkeletonMixin {
     }
     return true;
   }
+
+  /// Small controls sit in the middle of a much larger tap target.
+  Rect _drawnPart(Size box, Size drawn) => Rect.fromCenter(
+    center: box.center(Offset.zero),
+    width: math.min(box.width, drawn.width),
+    height: math.min(box.height, drawn.height),
+  );
 
   RenderBox? _firstMaterial(RenderObject ro) {
     if (ro is RenderPhysicalShape || ro is RenderPhysicalModel) {

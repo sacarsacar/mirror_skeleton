@@ -148,6 +148,52 @@ void main() {
       );
     });
 
+    testWidgets('small controls are drawn at their own size', (tester) async {
+      final bones = await _bonesOf(
+        tester,
+        Row(
+          children: [
+            Checkbox(value: false, onChanged: (_) {}),
+            Switch(value: true, onChanged: (_) {}),
+          ],
+        ),
+      );
+      expect(bones.map((b) => b.size), [
+        const Size(18, 18),
+        const Size(52, 32),
+        const Size(24, 24),
+      ]);
+      expect(bones.first.rect.center, const Offset(24, 24));
+    });
+
+    testWidgets('controls keep their shape when scaled', (tester) async {
+      final bones = await _bonesOf(
+        tester,
+        Transform.scale(
+          scale: 2,
+          alignment: Alignment.topLeft,
+          child: Switch(value: true, onChanged: (_) {}),
+        ),
+      );
+      final [track, thumb] = bones;
+      expect(track.bounds.size, const Size(104, 64));
+      expect(thumb.bounds.center.dy, track.bounds.center.dy);
+      expect(thumb.bounds.right, track.bounds.right - 8);
+    });
+
+    testWidgets('content that cannot be located is skipped', (tester) async {
+      final bones = await _bonesOf(
+        tester,
+        const Column(
+          children: [
+            _Unlocatable(child: ClipRect(child: _box)),
+            _box,
+          ],
+        ),
+      );
+      expect(bones, hasLength(1));
+    });
+
     testWidgets('B2 drops hidden rows and clips the one at the edge', (
       tester,
     ) async {
@@ -569,6 +615,18 @@ void main() {
       const SizedBox(width: 40, height: 40, child: MirrorSkeleton.fill()),
     );
     expect(nested.single.size, const Size(40, 40));
+    final clipped = await _bonesOf(
+      tester,
+      ClipRRect(
+        borderRadius: BorderRadius.circular(16),
+        child: const SizedBox(
+          width: 40,
+          height: 40,
+          child: MirrorSkeleton.fill(),
+        ),
+      ),
+    );
+    expect(clipped.single.cornerRadius, 16);
     handle.dispose();
   });
 
@@ -893,4 +951,16 @@ class _LeftHalf extends CustomClipper<Rect> {
   Rect getClip(Size size) => Offset.zero & Size(size.width / 2, size.height);
   @override
   bool shouldReclip(_LeftHalf oldClipper) => false;
+}
+
+class _Unlocatable extends SingleChildRenderObjectWidget {
+  const _Unlocatable({super.child});
+  @override
+  RenderObject createRenderObject(BuildContext context) => _RenderUnlocatable();
+}
+
+class _RenderUnlocatable extends RenderProxyBox {
+  @override
+  void applyPaintTransform(RenderObject child, Matrix4 transform) =>
+      throw StateError('no position');
 }
