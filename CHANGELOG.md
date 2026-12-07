@@ -1,5 +1,85 @@
 # Changelog
 
+## 0.4.0
+
+Fixes from using 0.3.1 in a large production app, plus a theme, new control
+widgets and a sliver version.
+
+### Before you upgrade
+
+- **Needs Flutter 3.44 and Dart 3.12.** Flutter moved Material into
+  `package:material_ui`, whose classes are different types, so the package
+  now depends on `material_ui` and `cupertino_ui` to recognise them. The older
+  `package:flutter/material.dart` still works. Apps on an older Flutter can
+  stay on 0.3.1.
+- **Third-party spinners are no longer skipped by name.** Anything with
+  `Progress`, `Loader` or `Spinner` in its class name used to be. Wrap them in
+  `SkeletonOmit`.
+- The options of `MirrorSkeleton` are nullable again, because null now means
+  "use the theme". This only matters if you read them from a widget.
+
+### Skeletons look different
+
+- Text on a cover image is visible. The cover becomes a dim backdrop instead
+  of a solid bone.
+- Short `Material` rows show their content. Anything up to 64 px tall used to
+  become one bar. Buttons and chips still are one bone.
+- A `ClipRRect` rounds only the corners its content shares with it, not
+  everything inside. A `Card` with a `clipBehavior` does the same.
+- Text bones are 70% of the line height, so lines no longer merge into a
+  block. Change it with `textHeightFactor`.
+- Switches, checkboxes and radios are drawn at their real size, not the size
+  of their tap target.
+- The shimmer is one sweep across the whole screen, shared by all skeletons.
+  It runs right to left in right-to-left languages.
+- The default highlight is softer on dark bones.
+
+### Added
+
+- `MirrorSkeletonTheme`: defaults for every skeleton in the app.
+- `SkeletonOmit`, `SkeletonUnite`, `SkeletonBox` and `SkeletonBox.circle`.
+- `MirrorSkeleton.fill()` for image placeholders.
+- `SliverMirrorSkeleton` for use in a `CustomScrollView`.
+- `allowScrolling`: scroll and pull to refresh while loading.
+- `showAfter` and `minimumVisible`, against skeletons that flash or blink.
+- `semanticsLabel`, to translate or silence the announcement.
+- `BoneMock` for placeholder text.
+
+### Fixed
+
+- Detection no longer depends on class names, which broke it in builds made
+  with `--obfuscate` and in minified web builds.
+- Widgets and theme colours from `material_ui` are recognised.
+- The skeleton stayed empty after a `GlobalKey` move or when a kept-alive list
+  row came back.
+- List rows outside the viewport were painted over bottom bars and sheets.
+- The skeleton ignored clips around it while fading out.
+- Every shimmer tick repainted the widgets next to the skeleton.
+- Bones went stale when content changed without changing the skeleton's size.
+- Transparent `Container(color:)` and `Material`, and hidden content
+  (`Offstage`, `Visibility`, `IndexedStack`, zero opacity), had bones.
+- `ShapeDecoration` had no bone, `BorderRadiusDirectional` was ignored, and
+  mixed corners all took the top left radius.
+- Empty cards turned into a chart.
+- Translucent bones added up where they overlapped.
+- Bones inside rotated or scaled content had no highlight, and the parts of
+  switches, sliders and charts in there were stacked in one place.
+- `SkeletonIgnore` vanished inside a card with no other content, ignored the
+  clip, opacity and transform around it, and was painted twice while fading.
+- Reduced motion left a bright strip at the edge and still crossfaded.
+- Opening the keyboard updated every skeleton on each frame.
+- `adaptiveSpeed` could slow the shimmer down on devices that kept up.
+
+### Performance
+
+- Detection is one pass over the render tree instead of two.
+- Opaque bones are drawn once per frame instead of twice, with one shader for
+  all of them.
+
+## 0.3.1
+
+- README: reworked the demo section. No code changes.
+
 ## 0.3.0
 
 API tightening, TickerMode awareness, and pub.dev publishing fixes.

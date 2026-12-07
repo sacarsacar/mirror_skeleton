@@ -26,14 +26,14 @@
 
 ## Steps
 
-- [ ] Regression tests copied verbatim and failing
-- [ ] Detection rewrite: B0, B2, B5, B7, B8, B9, B10, B11, B12, B15
-- [ ] Render object and painting: B1, B3, B4, B6, B13, B14, the "not tested" list
-- [ ] Enhancements 1 to 13
-- [ ] Tests for everything the brief's tests do not cover
-- [ ] Example app on `material_ui`, dark theme, a page for the new widgets
-- [ ] README, CHANGELOG, example README
-- [ ] Verification below, then a PR
+- [x] Regression tests copied verbatim and failing
+- [x] Detection rewrite: B0, B2, B5, B7, B8, B9, B10, B11, B12, B15
+- [x] Render object and painting: B1, B3, B4, B6, B13, B14, the "not tested" list
+- [x] Enhancements 1 to 13
+- [x] Tests for everything the brief's tests do not cover
+- [x] Example app on `material_ui`, dark theme, a page for the new widgets
+- [x] README, CHANGELOG, example README
+- [x] Verification below, then a PR
 
 ## Risks
 
